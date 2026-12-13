@@ -33,7 +33,6 @@ variables {
   hub_ros              = null
   routeros_lan_gateway = null
 
-  remnawave_enabled     = false
   firezone_oidc_enabled = false
   ospf_router_ids       = { firezone = "198.51.100.22", ipt_server = "198.51.100.99" }
 

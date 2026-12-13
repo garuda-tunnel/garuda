@@ -63,9 +63,12 @@ configuration.
 ## Quickstart
 
 The public example is a sanitized mini-site template; copy it before adding real
-cloud IDs or secrets. The `examples/mini-site` tree currently documents the
-expected layout; add the Terragrunt/OpenTofu files before running `terragrunt`
-commands.
+cloud IDs or secrets. Each root under `examples/mini-site` has a `terragrunt.hcl`
+that feeds the root from two environment variables — `SOURCES_PREFIX` (git host
+of the garuda component modules) and `OCI_PREFIX` (registry namespace of their
+charts and images); unset means the public surface (GitHub `garuda-tunnel`,
+`ghcr.io/garuda-tunnel`). Use the same values for init, plan and apply, and
+re-run `terragrunt init` after switching: module sources are resolved at init.
 
 ```bash
 cd examples/mini-site/infra
@@ -75,6 +78,10 @@ cd ../garuda
 terragrunt apply
 terragrunt plan -detailed-exitcode   # 0 = the apply left no drift
 ```
+
+OpenTofu only (`tofu` >= 1.10): the interpolated `git::${var.sources_prefix}/…`
+sources need early evaluation (OpenTofu >= 1.8). A private registry needs a git
+credential for its host before `init`.
 
 End-to-end tests live in the local stand only:
 [`examples/local-stand/e2e/README.md`](examples/local-stand/e2e/README.md).

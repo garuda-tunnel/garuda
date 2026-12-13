@@ -4,6 +4,27 @@ variable "env_slug" {
   type        = string
 }
 
+# --- Component sources (public GitHub by default; a private GitLab selects it) ---
+variable "sources_prefix" {
+  description = <<-EOT
+    Git host base URL (no trailing slash) prepended to the garuda component
+    module source, `git::<sources_prefix>/k3s-bootstrap.git?ref=vX.Y.Z`. Pass
+    the same value to the garuda unit (`oci_prefix` is not used here: this unit
+    installs no chart). Re-run `tofu init` after switching and use the same
+    value for init, plan, test and apply.
+  EOT
+  type        = string
+  default     = "https://github.com/garuda-tunnel"
+
+  validation {
+    condition = (
+      var.sources_prefix != "" &&
+      !endswith(var.sources_prefix, "/")
+    )
+    error_message = "sources_prefix must be a non-empty base URL without a trailing slash, e.g. https://github.com/garuda-tunnel."
+  }
+}
+
 # --- Proxmox VE (hub and client VMs) ---
 variable "proxmox" {
   description = <<EOT

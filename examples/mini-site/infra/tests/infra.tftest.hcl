@@ -379,16 +379,6 @@ run "dns_scope" {
   }
 
   assert {
-    condition     = cloudflare_record.panel.name == "panel.${var.base_domain}"
-    error_message = "panel record must be inside the stand base_domain"
-  }
-
-  assert {
-    condition     = cloudflare_record.sub.name == "sub.${var.base_domain}"
-    error_message = "sub record must be inside the stand base_domain"
-  }
-
-  assert {
     condition     = alltrue([for k, r in cloudflare_record.edges : r.name == "${var.edges[k].fqdn_prefix}.${var.base_domain}"])
     error_message = "every edge record must be inside the stand base_domain"
   }

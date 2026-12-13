@@ -1,5 +1,5 @@
-# Validates the stand opt-out flags (routeros/remnawave/firezone oidc), route
-# groups and that cloud defaults keep today's resource addresses and values.
+# Validates the stand opt-out flags (routeros/firezone oidc), route groups and
+# that cloud defaults keep today's resource addresses and values.
 
 mock_provider "routeros" {}
 mock_provider "wireguard" {}
@@ -95,9 +95,8 @@ variables {
   }
 
   ospf_router_ids = {
-    firezone       = "198.51.100.22"
-    ipt_server     = "198.51.100.99"
-    remnawave_node = "10.130.30.45"
+    firezone   = "198.51.100.22"
+    ipt_server = "198.51.100.99"
   }
 
   border_router = {
@@ -139,11 +138,6 @@ run "defaults_unchanged" {
   }
 
   assert {
-    condition     = module.remnawave_panel[0].node_ospf_router_id == var.ospf_router_ids.remnawave_node
-    error_message = "remnawave_panel must be planned by default"
-  }
-
-  assert {
     condition     = module.wireguard_kube_hub_ros[0].deployment_name == "wg-hub-ros"
     error_message = "hub-ros workload must be planned by default"
   }
@@ -164,7 +158,6 @@ run "stand_flags_off" {
 
   variables {
     routeros_enabled      = false
-    remnawave_enabled     = false
     firezone_oidc_enabled = false
 
     routeros                           = null
@@ -173,10 +166,6 @@ run "stand_flags_off" {
     routeros_lan_gateway               = null
     firezone_oidc_google_client_id     = null
     firezone_oidc_google_client_secret = null
-    ospf_router_ids = {
-      firezone   = "198.51.100.22"
-      ipt_server = "198.51.100.99"
-    }
   }
 
   assert {
@@ -187,16 +176,6 @@ run "stand_flags_off" {
   assert {
     condition     = length(module.wireguard_routeros_hub_ros) == 0 && length(module.wireguard_tunnel_hub_ros) == 0 && length(module.wireguard_kube_hub_ros) == 0
     error_message = "hub-ros tunnel modules must not be planned when routeros_enabled=false"
-  }
-
-  assert {
-    condition     = length(module.remnawave_panel) == 0 && length(module.garuda_guest_remnawave_node) == 0
-    error_message = "Remnawave modules must not be planned when remnawave_enabled=false"
-  }
-
-  assert {
-    condition     = output.remnawave_node_ospf_router_id == null
-    error_message = "remnawave outputs must be null when disabled"
   }
 
   assert {

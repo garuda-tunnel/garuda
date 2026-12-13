@@ -1,3 +1,18 @@
+variable "oci_prefix" {
+  description = "Registry namespace without scheme or trailing slash that serves the frr-sidecar image (<oci_prefix>/garuda-frr-sidecar). Required: reusable modules have no default, so a forgotten pass-through fails instead of silently selecting a registry. Public surface: ghcr.io/garuda-tunnel."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition = (
+      var.oci_prefix != "" &&
+      !strcontains(var.oci_prefix, "://") &&
+      !endswith(var.oci_prefix, "/")
+    )
+    error_message = "oci_prefix must be a non-empty registry namespace without a scheme or trailing slash, e.g. ghcr.io/garuda-tunnel."
+  }
+}
+
 variable "namespace" {
   description = "Kubernetes namespace to create and configure."
   type        = string

@@ -43,21 +43,6 @@ output "ipt_server_label_router_id" {
   value       = var.ospf_router_ids.ipt_server
 }
 
-output "remnawave_node_control_service_dns" {
-  description = "Cluster DNS name registered for Remnawave node control."
-  value       = one(module.remnawave_panel[*].node_control_service_dns)
-}
-
-output "remnawave_node_hysteria_udp_port" {
-  description = "Reserved Hysteria UDP hostPort for Remnawave node ingress."
-  value       = one(module.remnawave_panel[*].node_hysteria_udp_port)
-}
-
-output "remnawave_node_ospf_router_id" {
-  description = "Stable advertised /32 for Remnawave node pinning."
-  value       = one(module.remnawave_panel[*].node_ospf_router_id)
-}
-
 output "firezone_wireguard_public_key" {
   description = "Firezone WireGuard server public key (what client configs embed)."
   value       = module.firezone_kube.wireguard_public_key

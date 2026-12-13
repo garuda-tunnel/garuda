@@ -47,7 +47,7 @@ metadata:
     garuda.managed-by: helm
     net.garuda-tunnel/kind: NetworkProfile
 data:
-  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.3"
+  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.4"
   transit_role: "none"
   default_originate: "false"
   # Sysctl variant B: ip_forward + rp_filter only (no src_valid_mark — spec §6.2 finding #3).
@@ -113,7 +113,7 @@ data:
   # Sidecar image — bumped by frr-sidecar-internal release-please pipeline (PR #10 → 0.3.0).
   # Override per-stand with .Values.frr_sidecar_image; override per-pod with
   # net.garuda-tunnel/sidecar-image annotation (Tier 1 escape hatch, spec §15).
-  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.3"
+  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.4"
   # Profile metadata
   transit_role: "none"
   default_originate: "false"
@@ -170,7 +170,7 @@ metadata:
     garuda.managed-by: helm
     net.garuda-tunnel/kind: NetworkProfile
 data:
-  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.3"
+  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.4"
   transit_role: "provider"
   default_originate: "true"
   # Sysctl variant B: ip_forward + rp_filter only (no src_valid_mark — spec §6.2 finding #3).

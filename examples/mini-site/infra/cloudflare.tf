@@ -29,25 +29,3 @@ resource "cloudflare_record" "edges" {
   proxied = false
   comment = "garuda: mini-site edge/${each.key}"
 }
-
-# panel.<base_domain> → Proxmox hub IPv4. Remnawave panel HTTPS endpoint.
-resource "cloudflare_record" "panel" {
-  zone_id = data.cloudflare_zone.main.id
-  name    = "panel.${var.base_domain}"
-  type    = "A"
-  content = var.proxmox.hub.address
-  ttl     = 300
-  proxied = false
-  comment = "garuda: mini-site Remnawave panel"
-}
-
-# sub.<base_domain> → Proxmox hub IPv4. Remnawave subscription endpoint.
-resource "cloudflare_record" "sub" {
-  zone_id = data.cloudflare_zone.main.id
-  name    = "sub.${var.base_domain}"
-  type    = "A"
-  content = var.proxmox.hub.address
-  ttl     = 300
-  proxied = false
-  comment = "garuda: mini-site Remnawave subscription"
-}

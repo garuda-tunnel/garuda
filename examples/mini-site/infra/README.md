@@ -17,7 +17,7 @@ on the hub and edges, and the stand's Cloudflare DNS records.
   `qemu-guest-agent` (the cloud image ships none). Host keys are
   trust-on-first-use: a `terraform_data` per node runs `ssh-keyscan` into
   `var.known_hosts_file` (bounded retry, then a clear failure).
-- Register DNS records for hub, edges and the panel endpoints via the
+- Register DNS records for the hub and the edges via the
   `cloudflare_*` outputs — every record name lives under `var.base_domain`.
 - Bootstrap RouterOS tunnel parameters (gated by `routeros_enabled`).
 

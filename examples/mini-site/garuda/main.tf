@@ -20,7 +20,8 @@ locals {
 module "wireguard_tunnel" {
   for_each = var.edges
 
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//tunnel?ref=v1.2.0"
+  # renovate: datasource=gitlab-tags depName=garuda/wireguard
+  source = "git::${var.sources_prefix}/wireguard.git//tunnel?ref=v1.2.0"
 
   name     = "wg_${each.key}"
   env_slug = var.env_slug
@@ -58,6 +59,7 @@ module "garuda_k8s" {
   border_subnet          = var.border_subnet
   mtu_policy             = local.mtu_policy
   pod_reaper_max_unready = var.pod_reaper_max_unready
+  oci_prefix             = var.oci_prefix
 }
 
 # --- garuda_guest intent for edge WireGuard workloads ---
@@ -86,9 +88,11 @@ module "garuda_guest_wireguard_kube_edge" {
 
 module "wireguard_kube_edge" {
   for_each = var.edges
-  source   = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v2.0.2"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/wireguard
-  chart_version = "2.0.2"
+  # renovate: datasource=gitlab-tags depName=garuda/wireguard
+  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.0"
+  # renovate: datasource=docker depName=charts/wireguard
+  chart_version = "4.0.0"
+  oci_prefix    = var.oci_prefix
 
   providers = {
     helm       = helm.edge[each.key]
@@ -112,8 +116,9 @@ module "wireguard_kube_edge" {
 # --- WireGuard tunnel key-pair for hub-ros (RouterOS <-> hub) ---
 
 module "wireguard_tunnel_hub_ros" {
-  count  = var.routeros_enabled ? 1 : 0
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//tunnel?ref=v1.2.0"
+  count = var.routeros_enabled ? 1 : 0
+  # renovate: datasource=gitlab-tags depName=garuda/wireguard
+  source = "git::${var.sources_prefix}/wireguard.git//tunnel?ref=v1.2.0"
 
   name     = "wg_hub_ros"
   env_slug = var.env_slug
@@ -135,8 +140,9 @@ module "wireguard_tunnel_hub_ros" {
 # --- WireGuard RouterOS module: RouterOS side of hub-ros tunnel ---
 
 module "wireguard_routeros_hub_ros" {
-  count  = var.routeros_enabled ? 1 : 0
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//routeros?ref=v2.0.0"
+  count = var.routeros_enabled ? 1 : 0
+  # renovate: datasource=gitlab-tags depName=garuda/wireguard
+  source = "git::${var.sources_prefix}/wireguard.git//routeros?ref=v2.0.0"
 
   hostname       = var.routeros.hostname
   self           = module.wireguard_tunnel_hub_ros[0].peers["edge"]
@@ -188,6 +194,7 @@ module "garuda_k8s_hub" {
   border_subnet          = var.border_subnet
   mtu_policy             = local.mtu_policy
   pod_reaper_max_unready = var.pod_reaper_max_unready
+  oci_prefix             = var.oci_prefix
 }
 
 # --- garuda_guest intent for hub-side edge WireGuard workloads (per edge) ---
@@ -210,9 +217,11 @@ module "garuda_guest_wireguard_kube_hub" {
 
 module "wireguard_kube_hub" {
   for_each = var.edges
-  source   = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v2.0.2"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/wireguard
-  chart_version = "2.0.2"
+  # renovate: datasource=gitlab-tags depName=garuda/wireguard
+  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.0"
+  # renovate: datasource=docker depName=charts/wireguard
+  chart_version = "4.0.0"
+  oci_prefix    = var.oci_prefix
 
   providers = {
     helm       = helm.hub
@@ -252,10 +261,12 @@ module "garuda_guest_wireguard_kube_hub_ros" {
 # --- Hub-side WireGuard kube deployment for RouterOS tunnel ---
 
 module "wireguard_kube_hub_ros" {
-  count  = var.routeros_enabled ? 1 : 0
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v2.0.2"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/wireguard
-  chart_version = "2.0.2"
+  count = var.routeros_enabled ? 1 : 0
+  # renovate: datasource=gitlab-tags depName=garuda/wireguard
+  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.0"
+  # renovate: datasource=docker depName=charts/wireguard
+  chart_version = "4.0.0"
+  oci_prefix    = var.oci_prefix
 
   providers = {
     helm       = helm.hub
@@ -311,94 +322,11 @@ module "k8s_gateway_bootstrap" {
   # cert_secret_name is derived as "<name>-tls" to keep the secret
   # identity in lockstep with the listener identity, so a consumer can look
   # up the issued cert by name.
-  hostnames = [for entry in concat(
-    [{ name = "hub", hostname = local.firezone_fqdn }],
-    var.remnawave_enabled ? [
-      { name = "panel", hostname = local.remnawave_panel_fqdn },
-      { name = "sub", hostname = local.remnawave_sub_fqdn },
-    ] : [],
-  ) : merge(entry, { cert_secret_name = "${entry.name}-tls" })]
+  hostnames = [for entry in [
+    { name = "hub", hostname = local.firezone_fqdn },
+  ] : merge(entry, { cert_secret_name = "${entry.name}-tls" })]
 
   depends_on = [module.cert_manager]
-}
-
-# --- garuda_guest intent for Remnawave node workload ---
-# Remnawave node: ospf-router profile; advertises its dummy0 /32 (backbone) via
-# passive OSPF so de/pt edges have a return path. Ingress-only (egress owned by
-# ipt-server via default route); not a PBR transit consumer (transit_interfaces="").
-
-module "garuda_guest_remnawave_node" {
-  count  = var.remnawave_enabled ? 1 : 0
-  source = "./modules/garuda_guest"
-
-  profile              = "ospf-router"
-  garuda_chart_version = local.garuda_chart_version
-  networks             = ["backbone"]
-  ospf_router_id       = var.ospf_router_ids.remnawave_node
-  interfaces           = "backbone"
-  passive_interfaces   = "dummy0"
-  redistribute         = "connected"
-  default_originate    = "false"
-  transit_interfaces   = ""
-}
-
-# --- Remnawave panel + node (hub, k8s; panel is not a fabric guest, node is) ---
-
-module "remnawave_panel" {
-  count  = var.remnawave_enabled ? 1 : 0
-  source = "git::https://github.com/garuda-tunnel/remnawave-internal.git//kube?ref=remnawave-node-v0.1.5"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/remnawave-panel
-  chart_version = "0.1.11"
-
-  providers = {
-    helm       = helm.hub
-    kubernetes = kubernetes.hub
-  }
-
-  namespace     = module.garuda_k8s_hub.namespace
-  name          = "remnawave-panel"
-  remnawave_dir = "/opt/garuda/remnawave"
-  panel_fqdn    = local.remnawave_panel_fqdn
-  sub_fqdn      = local.remnawave_sub_fqdn
-  gateway_ref = {
-    name      = module.k8s_gateway_bootstrap.gateway_name
-    namespace = module.k8s_gateway_bootstrap.gateway_namespace
-  }
-
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/remnawave-node
-  node_enabled       = true
-  node_chart_version = "0.1.5"
-  node_registration = {
-    # Public FQDN: the registration Deployment dials the panel through the
-    # in-cluster gateway (Traefik) via --connect-to, preserving this host as
-    # SNI/Host so ProxyCheckMiddleware is satisfied. Profile/inbound are
-    # auto-ensured (garuda-hysteria / garuda-hysteria-udp / garuda-vless-reality)
-    # by the registrar.
-    panel_base_url = "https://${local.remnawave_panel_fqdn}"
-    # Subscription Hosts advertise the hub's public FQDN. Clients resolve this
-    # to the hub public IPv4 (Cloudflare DNS A record set from
-    # module.yc_hub.public_ipv4) and dial the node's public hostPorts:
-    # 32445/UDP (Hysteria2) + 32443/TCP (VLESS-Reality).
-    public_address = local.hub_fqdn
-  }
-  node_routing = {
-    ospf_router_id = var.ospf_router_ids.remnawave_node
-    # ipt-server backbone next-hop (verified §9.2 egress spike). NOTE: this is the
-    # backbone IP, NOT ospf_router_ids.ipt_server (that is an OSPF router-id, not
-    # a reachable next-hop) — corrected from the plan's example.
-    ipt_server_address = "172.30.0.32"
-    cluster_cidrs      = ["10.42.0.0/16"]
-    service_cidrs      = ["10.43.0.0/16"]
-  }
-  # VLESS-Reality inbound: keeps module defaults (TCP/32443, cloudflare.com
-  # front, Chrome fingerprint). The module's dest is a Cloudflare anycast IP
-  # whose ServerHello+Certificate chain fits under REALITY's hardcoded 8192-byte
-  # s2c buffer (a microsoft.com dest overflows it and the handshake aborts —
-  # validated live 2026-07-10).
-  node_pod_annotations = module.garuda_guest_remnawave_node[0].annotations
-  node_pod_labels      = module.garuda_guest_remnawave_node[0].labels
-
-  depends_on = [module.garuda_k8s_hub, module.cert_manager, module.k8s_gateway_bootstrap]
 }
 
 # --- garuda_guest intent for Firezone workload ---
@@ -457,9 +385,11 @@ module "firezone_db" {
 # --- Firezone (hub, k8s) ---
 
 module "firezone_kube" {
-  source = "git::https://github.com/garuda-tunnel/firezone.git//kube?ref=v3.0.0"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/firezone
-  chart_version = "3.0.0"
+  # renovate: datasource=gitlab-tags depName=garuda/firezone
+  source = "git::${var.sources_prefix}/firezone.git//kube?ref=v5.0.2"
+  # renovate: datasource=docker depName=charts/firezone
+  chart_version = "5.0.2"
+  oci_prefix    = var.oci_prefix
 
   providers = {
     helm       = helm.hub
@@ -509,9 +439,11 @@ module "garuda_guest_ipt_server_kube" {
 # --- ipt_server (hub, k8s) ---
 
 module "ipt_server_kube" {
-  source = "git::https://github.com/garuda-tunnel/router.git//kube?ref=v1.4.2"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/ipt-server
-  chart_version = "1.4.2"
+  # renovate: datasource=gitlab-tags depName=garuda/router
+  source = "git::${var.sources_prefix}/router.git//kube?ref=v2.0.0"
+  # renovate: datasource=docker depName=charts/ipt-server
+  chart_version = "2.0.0"
+  oci_prefix    = var.oci_prefix
 
   providers = {
     helm       = helm.hub
@@ -563,9 +495,11 @@ module "garuda_guest_border_router" {
 # border gateway, masquerade) so ipt_server can route RU/local traffic to it via
 # gw=<router_id> instead of the broken gateway-less dev=border nexthop.
 module "border_router" {
-  source = "git::https://github.com/garuda-tunnel/border-router.git?ref=v1.2.0"
-  # renovate: datasource=docker depName=ghcr.io/garuda-tunnel/charts/border-router
-  chart_version = "1.2.0"
+  # renovate: datasource=gitlab-tags depName=garuda/border-router
+  source = "git::${var.sources_prefix}/border-router.git?ref=v2.0.0"
+  # renovate: datasource=docker depName=charts/border-router
+  chart_version = "2.0.0"
+  oci_prefix    = var.oci_prefix
 
   providers = {
     helm       = helm.hub
@@ -586,10 +520,10 @@ module "border_router" {
   depends_on = [module.garuda_k8s_hub]
 }
 
-# --- Address migration for the opt-out flags ---
-# routeros_enabled / remnawave_enabled gate pre-existing resources with `count`,
-# which renames their addresses (x -> x[0]). These moved blocks keep existing
-# state attached, so default (flags on) plans show no destroy/create.
+# --- Address migration for the opt-out flag ---
+# routeros_enabled gates pre-existing resources with `count`, which renames
+# their addresses (x -> x[0]). These moved blocks keep existing state attached,
+# so default (flags on) plans show no destroy/create.
 
 moved {
   from = module.wireguard_tunnel_hub_ros
@@ -619,14 +553,4 @@ moved {
 moved {
   from = module.wireguard_kube_hub_ros
   to   = module.wireguard_kube_hub_ros[0]
-}
-
-moved {
-  from = module.garuda_guest_remnawave_node
-  to   = module.garuda_guest_remnawave_node[0]
-}
-
-moved {
-  from = module.remnawave_panel
-  to   = module.remnawave_panel[0]
 }

@@ -4,8 +4,21 @@ This directory is the public sanitized reference topology for Garuda. It contain
 a template that operators can copy and adapt — not production credentials or real
 cloud IDs.
 
-The directory currently contains documentation and sanitized inputs only. Add the
-Terragrunt/OpenTofu files for your environment before running the commands below.
+Each unit is a plain OpenTofu root (`tofu` >= 1.10) with a `terragrunt.hcl` entry
+point. The garuda component modules, their charts and images are selected by two
+environment variables, identical for both units and for `init`, `plan`, `test`
+and `apply`:
+
+| Variable | Unset (public surface) | Selects |
+|---|---|---|
+| `SOURCES_PREFIX` | `https://github.com/garuda-tunnel` | git host of `git::${sources_prefix}/<component>.git//…` |
+| `OCI_PREFIX` | `ghcr.io/garuda-tunnel` | registry namespace of `oci://<oci_prefix>/charts/<name>` and `garuda-<name>` images |
+
+Module sources are resolved at `init`: re-run `terragrunt init` after switching
+(a checkout made against another host is refused, never reused) and have a git
+credential for the selected host ready first. Third-party providers/charts
+are not selectable. `modules/garuda_k8s` is a reusable module
+and takes `oci_prefix` without a default, so the root always forwards it.
 
 ## Units
 
@@ -50,7 +63,7 @@ removals before moving the `?ref=` to `v0.20.0`:
   tests now run on the local stand: [`../local-stand/e2e/README.md`](../local-stand/e2e/README.md).
 
 Additions are opt-in and default to the previous behaviour: `routeros_enabled`,
-`remnawave_enabled`, `firezone_oidc_enabled`, `ipt_route_groups`, the
+`firezone_oidc_enabled`, `ipt_route_groups`, the
 `cert_manager_*` RFC 2136 solver inputs, `pod_reaper_max_unready`, and the
 `mtu_policy` output.
 

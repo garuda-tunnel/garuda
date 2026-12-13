@@ -1,3 +1,39 @@
+# --- Component sources (public GitHub/ghcr by default; a private GitLab selects both) ---
+variable "sources_prefix" {
+  description = <<-EOT
+    Git host base URL (no trailing slash) prepended to every garuda component
+    module source, `git::<sources_prefix>/<component>.git//<sub>?ref=vX.Y.Z`.
+    A private registry's GitLab takes both prefixes together (`oci_prefix`):
+    re-run `tofu init` after switching (a stale checkout is refused, never
+    reused) and use the same value for init, plan, test and apply.
+  EOT
+  type        = string
+  default     = "https://github.com/garuda-tunnel"
+
+  validation {
+    condition = (
+      var.sources_prefix != "" &&
+      !endswith(var.sources_prefix, "/")
+    )
+    error_message = "sources_prefix must be a non-empty base URL without a trailing slash, e.g. https://github.com/garuda-tunnel."
+  }
+}
+
+variable "oci_prefix" {
+  description = "Registry namespace without scheme or trailing slash that serves the garuda component charts (<oci_prefix>/charts) and, unless an image variable is set, their images (<oci_prefix>/garuda-<name>). Public surface: ghcr.io/garuda-tunnel."
+  type        = string
+  default     = "ghcr.io/garuda-tunnel"
+
+  validation {
+    condition = (
+      var.oci_prefix != "" &&
+      !strcontains(var.oci_prefix, "://") &&
+      !endswith(var.oci_prefix, "/")
+    )
+    error_message = "oci_prefix must be a non-empty registry namespace without a scheme or trailing slash, e.g. ghcr.io/garuda-tunnel."
+  }
+}
+
 # --- environment ---
 variable "env_slug" {
   description = "Short identifier for this environment (e.g. mini-site). Used as a prefix in resource names."
@@ -57,12 +93,6 @@ variable "cloudflare_edges" {
 # --- Stand opt-out flags (defaults reproduce the cloud/vpn2 plan) ---
 variable "routeros_enabled" {
   description = "Manage the RouterOS peer (hub-ros tunnel, RouterOS NAT/route). Set false for stands without RouterOS; the RouterOS inputs may then be null."
-  type        = bool
-  default     = true
-}
-
-variable "remnawave_enabled" {
-  description = "Deploy the Remnawave panel and node (and expose their gateway hostnames). Set false for stands without Remnawave."
   type        = bool
   default     = true
 }
@@ -171,17 +201,11 @@ variable "hub_ros" {
 
 # --- OSPF router ids for non-tunnel workloads ---
 variable "ospf_router_ids" {
-  description = "OSPF router ids. remnawave_node is required only when remnawave_enabled."
+  description = "OSPF router ids."
   type = object({
-    firezone       = string
-    ipt_server     = string
-    remnawave_node = optional(string)
+    firezone   = string
+    ipt_server = string
   })
-
-  validation {
-    condition     = !var.remnawave_enabled || var.ospf_router_ids.remnawave_node != null
-    error_message = "ospf_router_ids.remnawave_node must be set when remnawave_enabled is true."
-  }
 }
 
 # --- Local border egress (border_router) ---

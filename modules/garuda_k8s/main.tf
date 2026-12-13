@@ -1,5 +1,22 @@
 locals {
   effective_mtu = var.mtu_policy.site_mtu != null ? var.mtu_policy.site_mtu : var.mtu_policy.effective_mtu
+
+  # The chart's values.yaml is the single frr-sidecar pin (Renovate-annotated
+  # there); the module re-reads it and swaps only the registry namespace.
+  chart_defaults = yamldecode(file("${path.module}/charts/garuda/values.yaml"))
+
+  # Public namespace of the pin above. Removing it keeps tag and digest alike.
+  frr_sidecar_public_prefix = "ghcr.io/garuda-tunnel/"
+}
+
+# MAP-injected sidecars take their image from the profile ConfigMaps, so the
+# value must carry the selected registry: without oci_prefix (plan fails on the
+# required input) every workload would silently run the public sidecar.
+check "frr_sidecar_image_default_uses_public_namespace" {
+  assert {
+    condition     = startswith(local.chart_defaults.frr_sidecar_image, local.frr_sidecar_public_prefix)
+    error_message = "charts/garuda/values.yaml frr_sidecar_image must start with ${local.frr_sidecar_public_prefix}: main.tf replaces that namespace with var.oci_prefix."
+  }
 }
 
 resource "kubernetes_namespace_v1" "garuda" {
@@ -58,12 +75,13 @@ resource "helm_release" "garuda" {
   values = [
     yamlencode(merge(
       {
-        namespace        = var.namespace
-        backboneSubnet   = var.backbone_subnet
-        borderSubnet     = var.border_subnet
-        borderGateway    = cidrhost(var.border_subnet, 1)
-        borderRangeStart = cidrhost(var.border_subnet, 2)
-        borderMtu        = local.effective_mtu
+        namespace         = var.namespace
+        backboneSubnet    = var.backbone_subnet
+        borderSubnet      = var.border_subnet
+        borderGateway     = cidrhost(var.border_subnet, 1)
+        borderRangeStart  = cidrhost(var.border_subnet, 2)
+        borderMtu         = local.effective_mtu
+        frr_sidecar_image = "${var.oci_prefix}/${trimprefix(local.chart_defaults.frr_sidecar_image, local.frr_sidecar_public_prefix)}"
       },
       # Helm deep-merges this over the chart's podReaper defaults.
       var.pod_reaper_max_unready == null ? {} : { podReaper = { maxUnready = var.pod_reaper_max_unready } },

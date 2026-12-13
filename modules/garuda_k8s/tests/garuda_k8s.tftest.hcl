@@ -6,6 +6,53 @@ variables {
   namespace       = "garuda"
   backbone_subnet = "10.42.0.0/24"
   border_subnet   = "10.43.0.0/24"
+  # The module is reusable, so oci_prefix has no default; the tests name the public surface.
+  oci_prefix = "ghcr.io/garuda-tunnel"
+}
+
+# The frr-sidecar image reaches every MAP-injected sidecar through the profile
+# ConfigMaps, so it must come from the selected registry and keep the chart's
+# single pin (tag or digest) from values.yaml.
+run "frr_sidecar_image_comes_from_selected_registry" {
+  command = plan
+
+  assert {
+    condition     = yamldecode(helm_release.garuda.values[0]).frr_sidecar_image == "${var.oci_prefix}/${trimprefix(yamldecode(file("${path.module}/charts/garuda/values.yaml")).frr_sidecar_image, "ghcr.io/garuda-tunnel/")}"
+    error_message = "helm_release.garuda.values must carry frr_sidecar_image = <oci_prefix>/<chart pin without its public namespace>."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda.values[0]).frr_sidecar_image != yamldecode(file("${path.module}/charts/garuda/values.yaml")).frr_sidecar_image || var.oci_prefix == "ghcr.io/garuda-tunnel"
+    error_message = "the chart's public frr_sidecar_image may be passed through unchanged only when oci_prefix is the public namespace."
+  }
+}
+
+run "frr_sidecar_image_follows_a_private_registry" {
+  command = plan
+
+  variables {
+    oci_prefix = "registry.example.net/garuda"
+  }
+
+  assert {
+    condition     = startswith(yamldecode(helm_release.garuda.values[0]).frr_sidecar_image, "registry.example.net/garuda/garuda-frr-sidecar:")
+    error_message = "a non-public oci_prefix must replace the chart pin's public namespace."
+  }
+
+  assert {
+    condition     = !strcontains(yamldecode(helm_release.garuda.values[0]).frr_sidecar_image, "ghcr.io")
+    error_message = "no public registry host may remain in frr_sidecar_image when a private oci_prefix is selected."
+  }
+}
+
+run "oci_prefix_rejects_scheme_and_trailing_slash" {
+  command = plan
+
+  variables {
+    oci_prefix = "https://ghcr.io/garuda-tunnel/"
+  }
+
+  expect_failures = [var.oci_prefix]
 }
 
 run "garuda_chart_path_resolves_to_bundled_chart" {
