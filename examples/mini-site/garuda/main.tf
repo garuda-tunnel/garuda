@@ -89,9 +89,9 @@ module "garuda_guest_wireguard_kube_edge" {
 module "wireguard_kube_edge" {
   for_each = var.edges
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.0"
+  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
   # renovate: datasource=docker depName=charts/wireguard
-  chart_version = "4.0.0"
+  chart_version = "4.0.2"
   oci_prefix    = var.oci_prefix
 
   providers = {
@@ -218,9 +218,9 @@ module "garuda_guest_wireguard_kube_hub" {
 module "wireguard_kube_hub" {
   for_each = var.edges
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.0"
+  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
   # renovate: datasource=docker depName=charts/wireguard
-  chart_version = "4.0.0"
+  chart_version = "4.0.2"
   oci_prefix    = var.oci_prefix
 
   providers = {
@@ -263,9 +263,9 @@ module "garuda_guest_wireguard_kube_hub_ros" {
 module "wireguard_kube_hub_ros" {
   count = var.routeros_enabled ? 1 : 0
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.0"
+  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
   # renovate: datasource=docker depName=charts/wireguard
-  chart_version = "4.0.0"
+  chart_version = "4.0.2"
   oci_prefix    = var.oci_prefix
 
   providers = {
@@ -386,9 +386,9 @@ module "firezone_db" {
 
 module "firezone_kube" {
   # renovate: datasource=gitlab-tags depName=garuda/firezone
-  source = "git::${var.sources_prefix}/firezone.git//kube?ref=v5.0.2"
+  source = "git::${var.sources_prefix}/firezone.git//kube?ref=v5.0.3"
   # renovate: datasource=docker depName=charts/firezone
-  chart_version = "5.0.2"
+  chart_version = "5.0.3"
   oci_prefix    = var.oci_prefix
 
   providers = {
@@ -440,9 +440,9 @@ module "garuda_guest_ipt_server_kube" {
 
 module "ipt_server_kube" {
   # renovate: datasource=gitlab-tags depName=garuda/router
-  source = "git::${var.sources_prefix}/router.git//kube?ref=v2.0.0"
+  source = "git::${var.sources_prefix}/router.git//kube?ref=v2.0.2"
   # renovate: datasource=docker depName=charts/ipt-server
-  chart_version = "2.0.0"
+  chart_version = "2.0.2"
   oci_prefix    = var.oci_prefix
 
   providers = {
@@ -496,9 +496,9 @@ module "garuda_guest_border_router" {
 # gw=<router_id> instead of the broken gateway-less dev=border nexthop.
 module "border_router" {
   # renovate: datasource=gitlab-tags depName=garuda/border-router
-  source = "git::${var.sources_prefix}/border-router.git?ref=v2.0.0"
+  source = "git::${var.sources_prefix}/border-router.git?ref=v2.0.2"
   # renovate: datasource=docker depName=charts/border-router
-  chart_version = "2.0.0"
+  chart_version = "2.0.2"
   oci_prefix    = var.oci_prefix
 
   providers = {
