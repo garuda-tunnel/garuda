@@ -209,3 +209,18 @@ variable "extra_annotations" {
     error_message = "extra_annotations must not contain reserved net.garuda-tunnel/* or k8s.v1.cni.cncf.io/networks keys."
   }
 }
+
+variable "node" {
+  description = "Pin the workload to one k3s node by name (net.garuda-tunnel/node). The garuda chart MAP garuda-pin-node turns it into nodeSelector kubernetes.io/hostname=<node> at pod CREATE; the annotation is inert where nodePinning is not enabled (Kube-OVN mode). NOT part of the profile-rev hash: setting it changes the pod template but never rolls other guests. Empty = no pin."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    # The MAP turns the value into nodeSelector kubernetes.io/hostname=<node>, a
+    # label value: the 63-character label limit applies, not the 253 of a
+    # DNS subdomain (a k3s node name longer than 63 cannot carry the label).
+    condition     = var.node == "" || (can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.node)) && length(var.node) <= 63)
+    error_message = "node must be a k3s node name usable as a label value (it becomes nodeSelector kubernetes.io/hostname=<node>): lowercase letters, digits, '-' or '.', starting and ending with an alphanumeric, at most 63 characters; or empty for no pin."
+  }
+}

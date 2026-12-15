@@ -84,12 +84,13 @@ changes before moving the `?ref=` to `v0.21.0`. This is a migration, not a bump:
   (default Ubuntu 26.04) and `routeros_enabled` (default `true`, so RouterOS
   callers see no change). The Proxmox API token comes from the
   `PROXMOX_VE_API_TOKEN` environment variable, not an input.
-- **k3s comes from k3s-bootstrap (`v0.2.0`), not cloud-init.** The controller
+- **k3s comes from infra.k3s (`v1.0.0`), not cloud-init.** `infra/` chains
+  `module.k3s_host` and `module.k3s` through ansible-role `v1.0.1`. The controller
   needs `uv`, `ssh-keyscan` and `flock`, and must export `ANSIBLE_SSH_ARGS` with
   `-o UserKnownHostsFile=<known_hosts_file>`; see [`infra/README.md`](infra/README.md).
   New edges default to Ubuntu 26.04, but an existing edge VM is **not**
   recreated: `modules/gcp_compute_host` ignores boot-image changes, so a 24.04
-  edge keeps running its image and then fails the k3s-bootstrap v0.2.0
+  edge keeps running its image and then fails the infra.k3s
   preflight (`ansible_distribution_version == '26.04'`). To move such an edge
   to 26.04, check the plan, then replace it explicitly:
   `terragrunt apply -replace='module.gcp_edges["pt"].google_compute_instance.this'`

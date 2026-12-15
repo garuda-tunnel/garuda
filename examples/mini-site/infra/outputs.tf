@@ -78,7 +78,7 @@ output "routeros" {
 # --- Testing-only outputs ------------------------------------------------
 # Expose the per-node k3s-bootstrap wiring so terraform tests can assert the
 # host/host_generation/extra_packages contract without reaching into the
-# (override_module'd) module.
+# runner modules, which have no outputs.
 output "test_k3s_bootstrap_nodes" {
   description = "Internal: per-node k3s-bootstrap wiring (host, host_generation, extra_packages). Testing use only."
   value       = local.k3s_nodes

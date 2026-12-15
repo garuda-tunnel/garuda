@@ -6,6 +6,33 @@ namespace: garuda
 # consume that pre-existing CNI).
 installCni: true
 
+# Host paths of the primary CNI. Defaults are k3s' (flannel); a non-flannel
+# primary CNI that installs into the standard CNI paths needs its own set,
+# as garuda_k8s passes it for Kube-OVN:
+#   confHostDir — host CNI conf dir, mounted at /host/etc/cni/net.d
+#   shimHostDir — where install-multus-binary copies the shim; mounted at
+#                 /opt/cni/bin in the daemon (Kube-OVN: /opt/cni/bin)
+# Daemon-config binDir stays /var/lib/rancher/k3s/data/cni in every mode:
+# Multus searches [binDir] + the daemon's CNI_PATH (set to shimHostDir when
+# different), so k3s bridge/host-local and Kube-OVN resolve from their own dirs.
+# The conflist the shim
+# delegates the primary interface to is the clusterNetwork of persistentConf.
+cniPaths:
+  confHostDir: /var/lib/rancher/k3s/agent/etc/cni/net.d
+  shimHostDir: /var/lib/rancher/k3s/data/cni
+
+# Multus namespaceIsolation: NADs are visible only inside their own namespace.
+# Kube-OVN mode needs it (the backbone Subnet is namespaced); flannel mode
+# must leave it off. Written to daemon-config.json only when true.
+namespaceIsolation: false
+
+# The 00-multus-persistent.conf the persist-multus-conf init container writes:
+# a copy of the daemon-generated 00-multus.conf that the daemon does not own
+# (see templates/multus-daemonset.yaml). Must stay byte-equal to the generated
+# conf; garuda_k8s replaces it in Kube-OVN mode (different clusterNetwork,
+# no bandwidth plugin, namespaceIsolation).
+persistentConf: '{"binDir":"/var/lib/rancher/k3s/data/cni","capabilities":{"bandwidth":true,"portMappings":true},"cniVersion":"0.3.1","logLevel":"verbose","name":"multus-cni-network","clusterNetwork":"/host/etc/cni/net.d/10-flannel.conflist","type":"multus-shim"}'
+
 # Pinned image tags for vendored CNI components. These images carry
 # kernel-level capabilities (CAP_NET_ADMIN, hostNetwork) and govern
 # pod networking on every edge — bump on review.

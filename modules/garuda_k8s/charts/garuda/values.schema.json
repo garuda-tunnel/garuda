@@ -29,6 +29,26 @@
       "minimum": 68,
       "maximum": 65535
     },
+    "backboneMode": {
+      "type": "string",
+      "enum": ["bridge", "kube-ovn"],
+      "description": "bridge: host-local CNI bridge + host-local IPAM. kube-ovn: Kube-OVN attachment on an isolated Vpc (<namespace>-backbone-vpc) and Subnet (<namespace>-backbone) plus the port-security VAP; requires the kube-ovn primary CNI."
+    },
+    "backboneGateway": {
+      "type": "string",
+      "description": "Gateway of the Kube-OVN backbone Subnet (kube-ovn mode only), cidrhost(backboneSubnet, 1). Unused in bridge mode."
+    },
+    "nodePinning": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Render MAP garuda-pin-node: net.garuda-tunnel/node=<node> becomes nodeSelector kubernetes.io/hostname=<node>."
+        }
+      },
+      "additionalProperties": false
+    },
     "nameOverride": {
       "type": "string"
     },

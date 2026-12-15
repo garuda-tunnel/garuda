@@ -1,8 +1,8 @@
 # Tests for examples/mini-site/infra/ unit (GCP edges, Proxmox hub and client).
 # Validates GCP address migration destinations, hub/client VMs, per-node k3s wiring,
 # key-path-only connection bundles and Cloudflare DNS record scope.
-# Uses mock providers — no real cloud credentials needed. The k3s-bootstrap
-# module is overridden (its outputs are not consumed by this root).
+# Uses mock providers and plan-only runs — no real cloud credentials or
+# host changes. The ansible-role chain has no outputs to override.
 
 mock_provider "proxmox" {}
 mock_provider "google" {}
@@ -27,15 +27,6 @@ run "edge_address_migration_destinations" {
       google_compute_address.edge[key].address_type == "EXTERNAL"
     ])
     error_message = "The caller-owned address must preserve the former module-owned address configuration."
-  }
-}
-
-override_module {
-  target = module.k3s
-  outputs = {
-    head               = null
-    kubeconfig_path    = null
-    api_forward_target = null
   }
 }
 
@@ -287,7 +278,7 @@ run "bootstrap_per_node" {
   # Asserts the wiring map (local.k3s_nodes via output.test_k3s_bootstrap_nodes), not the arguments actually passed to module.k3s: OpenTofu tests cannot reference module call inputs.
   assert {
     condition     = length(keys(output.test_k3s_bootstrap_nodes)) == 3
-    error_message = "exactly three k3s-bootstrap calls: hub + one per edge"
+    error_message = "exactly three k3s nodes: hub + one per edge"
   }
 
   assert {

@@ -3,9 +3,11 @@ mock_provider "kubernetes" {}
 mock_provider "time" {}
 
 variables {
-  namespace       = "garuda"
-  backbone_subnet = "10.42.0.0/24"
-  border_subnet   = "10.43.0.0/24"
+  namespace = "garuda"
+  # Outside the k3s pod/service CIDRs (kube_ovn defaults 10.42.0.0/16 and
+  # 10.43.0.0/16): in Kube-OVN mode the module rejects an overlap.
+  backbone_subnet = "10.250.0.0/24"
+  border_subnet   = "10.251.0.0/24"
   # The module is reusable, so oci_prefix has no default; the tests name the public surface.
   oci_prefix = "ghcr.io/garuda-tunnel"
 }
@@ -360,4 +362,543 @@ run "mtu_policy_rejects_invalid_combo" {
   }
 
   expect_failures = [var.mtu_policy]
+}
+
+# Kube-OVN mode is opt-in: with kube_ovn unset nothing of it may be planned,
+# so every default render and the existing dependency graph stay unchanged.
+run "kube_ovn_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(helm_release.kube_ovn) == 0
+    error_message = "helm_release.kube_ovn must not be planned without var.kube_ovn."
+  }
+
+  assert {
+    condition     = length(kubernetes_labels.kube_ovn_master) == 0
+    error_message = "kubernetes_labels.kube_ovn_master must not be planned without var.kube_ovn."
+  }
+
+  assert {
+    condition     = length(time_sleep.kube_ovn_pin_propagation) == 0
+    error_message = "time_sleep.kube_ovn_pin_propagation must not be planned without var.kube_ovn (no 10 s penalty on the default apply)."
+  }
+}
+
+# The chart values follow the spike (docs/artifacts/2026-12-08-kube-ovn-spike.md
+# Q1): hub node IP as MASTER_NODES, mesh interface as tunnel, k3s CIDRs. The
+# hub node is labelled so the chart's own ovn-central affinity lands there.
+# MASTER_NODES_LABEL is passed explicitly (the chart's default is the same
+# kube-ovn/role=master): the Node label, the controller pin and the chart's
+# scheduling label are one value in main.tf (local.kube_ovn_master_label), so a
+# chart bump that moves the default cannot leave the hub unlabelled for it.
+run "kube_ovn_values_follow_the_spike" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  assert {
+    condition     = helm_release.kube_ovn[0].version == "v1.17.3"
+    error_message = "helm_release.kube_ovn.version must be the spike's exact upstream pin v1.17.3."
+  }
+
+  assert {
+    condition     = helm_release.kube_ovn[0].repository == "https://kubeovn.github.io/kube-ovn/"
+    error_message = "helm_release.kube_ovn.repository must be the literal upstream Kube-OVN repo (third-party: not selected by oci_prefix)."
+  }
+
+  assert {
+    condition     = helm_release.kube_ovn[0].chart == "kube-ovn"
+    error_message = "helm_release.kube_ovn.chart must be kube-ovn."
+  }
+
+  assert {
+    condition     = helm_release.kube_ovn[0].namespace == "kube-system"
+    error_message = "helm_release.kube_ovn must be installed into kube-system, the chart's own namespace."
+  }
+
+  assert {
+    condition     = helm_release.kube_ovn[0].wait == true && helm_release.kube_ovn[0].timeout == 900
+    error_message = "helm_release.kube_ovn must wait (900s) so garuda-cni and the garuda chart apply only on a ready primary CNI."
+  }
+
+  assert {
+    condition = yamldecode(helm_release.kube_ovn[0].values[0]) == {
+      MASTER_NODES       = "10.200.0.10"
+      MASTER_NODES_LABEL = "kube-ovn/role=master"
+      networking = {
+        IFACE = "mesh0"
+      }
+      ipv4 = {
+        POD_CIDR    = "10.42.0.0/16"
+        POD_GATEWAY = "10.42.0.1"
+        SVC_CIDR    = "10.43.0.0/16"
+      }
+    }
+    error_message = "kube-ovn values must be exactly MASTER_NODES, MASTER_NODES_LABEL (kube-ovn/role=master, the chart default), networking.IFACE and the three k3s CIDRs of the spike."
+  }
+
+  # The Node label, the chart's MASTER_NODES_LABEL and the controller pin must
+  # be the same key/value: the chart's ovn-central affinity and the pin's
+  # nodeSelector would otherwise select different nodes.
+  assert {
+    condition     = kubernetes_labels.kube_ovn_master[0].metadata[0].name == "hub"
+    error_message = "kubernetes_labels.kube_ovn_master must label the node named by kube_ovn.master_node."
+  }
+
+  assert {
+    condition     = length(keys(kubernetes_labels.kube_ovn_master[0].labels)) == 1 && yamldecode(helm_release.kube_ovn[0].values[0]).MASTER_NODES_LABEL == "${keys(kubernetes_labels.kube_ovn_master[0].labels)[0]}=${values(kubernetes_labels.kube_ovn_master[0].labels)[0]}"
+    error_message = "MASTER_NODES_LABEL must be <key>=<value> of the single label kubernetes_labels.kube_ovn_master puts on the hub node."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.mutations[0].jsonPatch.expression == "has(object.spec.nodeSelector) ? [JSONPatch{op: \"add\", path: \"/spec/nodeSelector/${replace(keys(kubernetes_labels.kube_ovn_master[0].labels)[0], "/", "~1")}\", value: \"${values(kubernetes_labels.kube_ovn_master[0].labels)[0]}\"}] : [JSONPatch{op: \"add\", path: \"/spec/nodeSelector\", value: {\"${keys(kubernetes_labels.kube_ovn_master[0].labels)[0]}\": \"${values(kubernetes_labels.kube_ovn_master[0].labels)[0]}\"}}]"
+    error_message = "the controller pin must add the hub's label key=value under /spec/nodeSelector (escaped ~1), keeping existing selectors, and create the map when absent."
+  }
+
+  # Only kube-ovn/role: a re-apply must not fight labels Kube-OVN writes itself.
+  assert {
+    condition     = length(keys(kubernetes_labels.kube_ovn_master[0].labels)) == 1 && keys(kubernetes_labels.kube_ovn_master[0].labels)[0] == "kube-ovn/role"
+    error_message = "kubernetes_labels.kube_ovn_master must manage the single key kube-ovn/role."
+  }
+
+  assert {
+    condition     = kubernetes_labels.kube_ovn_master[0].field_manager == "garuda-k8s-kube-ovn"
+    error_message = "kubernetes_labels.kube_ovn_master must use its own field manager so it never owns Kube-OVN's node labels."
+  }
+}
+
+# The pin is a MAP because chart v1.17.3 gives kube-ovn-controller only a
+# preferred node affinity and a fixed nodeSelector; the MAP must be in force
+# before the release creates the controller pod.
+run "kube_ovn_controller_pin_is_a_map_bound_before_the_release" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.kind == "MutatingAdmissionPolicy"
+    error_message = "kubernetes_manifest.kube_ovn_controller_pin must be a MutatingAdmissionPolicy."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.apiVersion == "admissionregistration.k8s.io/v1"
+    error_message = "the MAP must use admissionregistration.k8s.io/v1."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.metadata.name == "garuda-pin-kube-ovn-controller"
+    error_message = "the MAP must be named garuda-pin-kube-ovn-controller."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.failurePolicy == "Fail"
+    error_message = "the controller pin must fail closed: an unpinned controller on an edge would make edge recovery depend on it."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.reinvocationPolicy == "Never"
+    error_message = "the controller pin must use reinvocationPolicy Never (CEL invariants of the platform)."
+  }
+
+  assert {
+    condition = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.matchConstraints.resourceRules == [
+      {
+        apiGroups   = [""]
+        apiVersions = ["v1"]
+        operations  = ["CREATE"]
+        resources   = ["pods"]
+      }
+    ]
+    error_message = "the controller pin must match CREATE on core pods only."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.matchConditions[0].expression == "object.metadata.?labels['app'].orValue(\"\") == \"kube-ovn-controller\""
+    error_message = "the controller pin must select pods by label app=kube-ovn-controller with a guarded CEL expression."
+  }
+
+  assert {
+    condition     = contains(keys(kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.matchConditions[0]), "name") && length(kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.matchConditions) == 1
+    error_message = "the controller pin needs exactly one named matchCondition."
+  }
+
+  # JSONPatch, not ApplyConfiguration: nodeSelector is +mapType=atomic. The
+  # leaf-key `add` keeps the chart's own kubernetes.io/os selector and the
+  # slash in the key is JSON-pointer-escaped (~1).
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.mutations[0].patchType == "JSONPatch"
+    error_message = "the controller pin must use a JSONPatch: ApplyConfiguration cannot modify the atomic nodeSelector map."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.mutations[0].jsonPatch.expression == "has(object.spec.nodeSelector) ? [JSONPatch{op: \"add\", path: \"/spec/nodeSelector/kube-ovn~1role\", value: \"master\"}] : [JSONPatch{op: \"add\", path: \"/spec/nodeSelector\", value: {\"kube-ovn/role\": \"master\"}}]"
+    error_message = "the controller pin must add kube-ovn/role=master under /spec/nodeSelector (escaped ~1), keeping existing selectors, and create the map when absent."
+  }
+
+  assert {
+    condition     = !strcontains(kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.mutations[0].jsonPatch.expression, "#") && !strcontains(kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.mutations[0].jsonPatch.expression, "\n")
+    error_message = "CEL has no comment syntax: the mutation expression must carry no # and stay on one line."
+  }
+
+  assert {
+    condition     = try(kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.mutations[0].applyConfiguration, null) == null
+    error_message = "the controller pin must not carry an applyConfiguration block alongside the JSONPatch."
+  }
+
+  assert {
+    condition     = length(try(kubernetes_manifest.kube_ovn_controller_pin[0].manifest.spec.variables, [])) == 0
+    error_message = "the controller pin needs no CEL variables."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin_binding[0].manifest.kind == "MutatingAdmissionPolicyBinding"
+    error_message = "kubernetes_manifest.kube_ovn_controller_pin_binding must be a MutatingAdmissionPolicyBinding."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin_binding[0].manifest.spec.policyName == "garuda-pin-kube-ovn-controller"
+    error_message = "the binding must reference the MAP garuda-pin-kube-ovn-controller."
+  }
+
+  assert {
+    condition     = kubernetes_manifest.kube_ovn_controller_pin_binding[0].manifest.spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "kube-system"
+    error_message = "the binding must be scoped to namespace kube-system."
+  }
+}
+
+# Review Focus 1: with install_cni=false the operator's Multus keeps the k3s
+# CNI paths (flannel) and pods would never get a primary NIC under Kube-OVN.
+run "kube_ovn_rejects_external_multus" {
+  command = plan
+
+  variables {
+    install_cni = false
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+run "kube_ovn_rejects_bad_ip" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+# Linux interface names: at most 15 chars, no leading digit or dash.
+run "kube_ovn_rejects_bad_iface" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "Mesh-0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+run "kube_ovn_rejects_bad_node_name" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "Hub_Node"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+# Kube-OVN's node tunnel and MASTER_NODES are IPv4: cidrhost() would accept
+# "fd00::1/32", so an IPv6 address must still be rejected.
+run "kube_ovn_rejects_ipv6_master_node_ip" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "fd00::1"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+run "kube_ovn_rejects_gateway_outside_pod_cidr" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+      pod_gateway    = "10.99.0.1"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+run "kube_ovn_rejects_pod_and_svc_cidr_overlap" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+      pod_cidr       = "10.42.0.0/16"
+      pod_gateway    = "10.42.0.1"
+      svc_cidr       = "10.42.128.0/17"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+# Both directions: a backbone wider than the pod CIDR must be rejected too,
+# not only one nested inside it (cidrcontains is not symmetric for prefixes).
+run "kube_ovn_rejects_backbone_inside_pod_cidr" {
+  command = plan
+
+  variables {
+    backbone_subnet = "10.42.128.0/17"
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+run "kube_ovn_rejects_pod_cidr_inside_border_subnet" {
+  command = plan
+
+  variables {
+    border_subnet = "10.0.0.0/8"
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+run "kube_ovn_rejects_backbone_overlapping_svc_cidr" {
+  command = plan
+
+  variables {
+    backbone_subnet = "10.43.5.0/24"
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+# Node names are DNS-1123 subdomains, not labels: dots are legal (k3s node
+# names are hostnames), and the 253-char limit is the subdomain one.
+run "kube_ovn_accepts_dotted_node_name" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub.example.net"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  assert {
+    condition     = kubernetes_labels.kube_ovn_master[0].metadata[0].name == "hub.example.net"
+    error_message = "a DNS-1123 subdomain must be accepted as kube_ovn.master_node and reach the Node label."
+  }
+}
+
+run "kube_ovn_rejects_node_name_with_bad_dot" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub..example"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+# Admission policy enforcement lags binding creation by a few seconds, and
+# depends_on alone does not wait for it: the release must sit behind a sleep,
+# otherwise its first kube-ovn-controller pod can be admitted unpinned.
+run "kube_ovn_release_waits_for_pin_propagation" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  assert {
+    condition     = length(time_sleep.kube_ovn_pin_propagation) == 1
+    error_message = "time_sleep.kube_ovn_pin_propagation must exist in Kube-OVN mode."
+  }
+
+  assert {
+    condition     = time_sleep.kube_ovn_pin_propagation[0].create_duration == "10s"
+    error_message = "the pin propagation sleep must be 10s (2x the observed ~3-5 s MAP propagation latency, same as map_propagation)."
+  }
+}
+
+# Defaults of the optional CIDR fields must follow the k3s values the spike used.
+run "kube_ovn_cidr_overrides_reach_the_chart" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+      pod_cidr       = "10.142.0.0/16"
+      pod_gateway    = "10.142.0.1"
+      svc_cidr       = "10.143.0.0/16"
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.kube_ovn[0].values[0]).ipv4 == { POD_CIDR = "10.142.0.0/16", POD_GATEWAY = "10.142.0.1", SVC_CIDR = "10.143.0.0/16" }
+    error_message = "explicit kube_ovn CIDRs must replace the k3s defaults in the chart values."
+  }
+}
+
+# garuda-cni must render exactly the chart defaults (flannel): no Kube-OVN
+# keys may leak into the values, so the default render and its golden stay
+# byte-identical.
+run "garuda_cni_default_values_carry_no_kube_ovn_keys" {
+  command = plan
+
+  assert {
+    condition     = yamldecode(helm_release.garuda_cni.values[0]) == { namespace = "garuda", installCni = true }
+    error_message = "without kube_ovn the garuda-cni values must be exactly namespace and installCni (chart defaults apply)."
+  }
+}
+
+# Kube-OVN mode: Multus gets the non-flannel CNI paths, namespace isolation
+# and the matching persistent shim conf. The whole set is compared against
+# tests/helm/garuda-cni-kube-ovn.values.yaml, the input of the helm golden, so
+# the Terraform values and the golden cannot drift apart.
+run "kube_ovn_mode_reaches_the_cni_chart" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda_cni.values[0]) == yamldecode(file("${path.module}/tests/helm/garuda-cni-kube-ovn.values.yaml"))
+    error_message = "garuda-cni values in Kube-OVN mode must equal tests/helm/garuda-cni-kube-ovn.values.yaml (CNI paths, namespaceIsolation, persistentConf)."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda_cni.values[0]).cniPaths == { confHostDir = "/etc/cni/net.d", shimHostDir = "/opt/cni/bin" }
+    error_message = "Kube-OVN mode must pass the Kube-OVN CNI paths (conf dir and shim bin dir; the cluster network lives in persistentConf)."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda_cni.values[0]).namespaceIsolation == true
+    error_message = "Kube-OVN mode must enable Multus namespace isolation."
+  }
+
+  assert {
+    condition     = jsondecode(yamldecode(helm_release.garuda_cni.values[0]).persistentConf).clusterNetwork == "/host/etc/cni/net.d/01-kube-ovn.conflist" && jsondecode(yamldecode(helm_release.garuda_cni.values[0]).persistentConf).namespaceIsolation == true
+    error_message = "persistentConf must be JSON delegating to the kube-ovn cluster network with namespaceIsolation true."
+  }
+}
+
+# Kube-OVN mode: the garuda chart renders the backbone as a kube-ovn NAD on an
+# isolated Vpc/Subnet and enables the node-pin MAP; the Subnet's gateway is
+# the first host of backbone_subnet. Only these three keys are added.
+run "kube_ovn_mode_reaches_the_garuda_chart" {
+  command = plan
+
+  variables {
+    backbone_subnet = "10.142.0.0/24"
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda.values[0]).backboneMode == "kube-ovn"
+    error_message = "Kube-OVN mode must pass backboneMode=kube-ovn to the garuda chart (kube-ovn backbone NAD, Vpc, Subnet, VAP and MAP)."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda.values[0]).nodePinning.enabled == true
+    error_message = "Kube-OVN mode must enable nodePinning so the garuda-pin-node MAP is rendered."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.garuda.values[0]).backboneGateway == cidrhost(var.backbone_subnet, 1)
+    error_message = "Kube-OVN mode must pass backboneGateway = cidrhost(backbone_subnet, 1) (the Kube-OVN Subnet gateway)."
+  }
+}
+
+# Without kube_ovn none of the three keys may reach the garuda chart: the
+# default values string and the bridge-mode goldens must stay unchanged.
+run "garuda_default_values_carry_no_kube_ovn_keys" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(helm_release.garuda.values[0], "backboneMode") && !strcontains(helm_release.garuda.values[0], "nodePinning") && !strcontains(helm_release.garuda.values[0], "backboneGateway")
+    error_message = "without kube_ovn the garuda chart values must not mention backboneMode, nodePinning or backboneGateway (chart defaults: bridge mode, no pinning)."
+  }
 }

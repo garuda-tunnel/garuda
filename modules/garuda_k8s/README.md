@@ -14,10 +14,11 @@ chart at `${path.module}/charts/garuda`.
 | Variable          | Default     | Description |
 |-------------------|-------------|-------------|
 | `namespace`       | `"garuda"`  | DNS-1123 label for the Kubernetes namespace. |
-| `backbone_subnet` | (required)  | CIDR for the `backbone` NAD's host-local IPAM, e.g. `10.42.0.0/24`. |
-| `border_subnet`   | (required)  | CIDR for the `border` NAD's host-local IPAM, e.g. `10.43.0.0/24`. |
+| `backbone_subnet` | (required)  | CIDR for the `backbone` NAD's host-local IPAM, e.g. `10.250.0.0/24`. Must not overlap the `kube_ovn` pod/service CIDRs (defaults `10.42.0.0/16`, `10.43.0.0/16`), so avoid `10.42.x`/`10.43.x`. |
+| `border_subnet`   | (required)  | CIDR for the `border` NAD's host-local IPAM, e.g. `10.251.0.0/24`. Same no-overlap rule as `backbone_subnet`. |
 | `mtu_policy`      | `{ site_mtu = 1330 }` | Site MTU/MSS policy object, same type/validation as the component modules; `effective_mtu` becomes the `border` NAD's bridge `mtu`. A NAD MTU reaches only new sandboxes: pass the same `mtu_policy` to the `garuda_guest` of every `border`-attached workload (hash-only input), so a change rolls those pods; the host bridge MTU then follows its smallest port by itself. |
 | `install_cni`     | `true`      | When `true`, install Multus from vendored manifests. Set `false` when CNI is pre-installed. |
+| `kube_ovn`        | `null`      | Opt-in Kube-OVN primary CNI for the one-cluster (host mesh) topology, see [Kube-OVN mode](#kube-ovn-mode). `{ master_node, master_node_ip, iface, pod_cidr = "10.42.0.0/16", pod_gateway = "10.42.0.1", svc_cidr = "10.43.0.0/16" }` (`master_node_ip` and `pod_gateway` IPv4; `pod_gateway` inside `pod_cidr`; `pod_cidr` and `svc_cidr` disjoint; `backbone_subnet` and `border_subnet` each outside both). Requires `install_cni = true`. |
 
 ## Outputs
 
@@ -39,10 +40,171 @@ module "garuda_k8s_pt" {
     helm       = helm.pt
     kubernetes = kubernetes.pt
   }
-  backbone_subnet = "10.42.0.0/24"
-  border_subnet   = "10.43.0.0/24"
+  backbone_subnet = "10.250.0.0/24"
+  border_subnet   = "10.251.0.0/24"
 }
 ```
+
+The subnets above sit outside the k3s pod and service CIDRs (`10.42.0.0/16`,
+`10.43.0.0/16`), which `kube_ovn` requires (and which keeps the example valid
+for both modes; in bridge mode the overlap would not be rejected, but an
+address that is also a pod or service CIDR is never what a site wants).
+
+## Kube-OVN mode
+
+With `kube_ovn` set, the module installs [Kube-OVN](https://github.com/kubeovn/kube-ovn)
+v1.17.3 as the primary CNI before garuda-cni, so all nodes of a site form one
+k3s cluster over the host mesh instead of one cluster per node. `master_node`
+is the k3s node name of the hub, `master_node_ip` its mesh address (Kube-OVN
+`MASTER_NODES`), `iface` the mesh interface the Geneve tunnels run on
+(`networking.IFACE`). The three CIDR fields default to the k3s service CIDRs
+and rarely change.
+
+What it adds:
+
+- `kubernetes_labels.kube_ovn_master`: the hub node gets `kube-ovn/role=master`.
+  The chart's own `ovn-central` already has a *required* node affinity on that
+  label, so the OVN database stays on the hub. The resource owns only this one
+  key through its own field manager (`garuda-k8s-kube-ovn`), so a re-apply
+  never adopts or fights the node labels Kube-OVN writes itself.
+- `MutatingAdmissionPolicy` `garuda-pin-kube-ovn-controller` (+ binding): adds
+  `nodeSelector: {kube-ovn/role: master}` to every `kube-ovn-controller` pod
+  in `kube-system` at admission. Why a policy and not a chart value: the
+  v1.17.3 `controller-deploy.yaml` gives the controller only a
+  `preferredDuringScheduling` affinity and a fixed `nodeSelector`
+  (`kubernetes.io/os: linux`), with no value to change either, so the spike
+  saw it land on an edge node and edge recovery become dependent on it.
+  `failurePolicy: Fail` and `reinvocationPolicy: Never`, like every other
+  admission policy of this module. The mutation is a `JSONPatch` (`add` of
+  the key `kube-ovn/role` under `/spec/nodeSelector`), not an apply
+  configuration: `nodeSelector` is an atomic map, which apply configurations
+  may not modify, and the leaf-key `add` keeps the chart's own
+  `kubernetes.io/os` selector.
+- `time_sleep.kube_ovn_pin_propagation` (10 s): a binding is enforced only a
+  few seconds after it is created, and `depends_on` orders creation without
+  waiting for that. The sleep sits between the binding and the release so the
+  first controller pod is admitted under the pin. The same latency applies to
+  the two MAPs and their bindings of the garuda chart; `time_sleep.
+  map_propagation` (10 s, downstream of `helm_release.garuda`) absorbs it for
+  everything that is applied after the module. A MAP has no status to wait
+  for, so a sleep is the only mechanism; both are 2x the observed 3-5 s.
+- `helm_release.kube_ovn` (`kube-system`, `wait = true`, `timeout = 900`),
+  dependent on the label and on that sleep so the pin is in force before the
+  release creates the controller pod. garuda-cni then depends on it.
+  `MASTER_NODES_LABEL` is passed explicitly as `kube-ovn/role=master` (the
+  chart default): the Node label, the controller pin and the chart's own
+  `ovn-central` affinity are one value in `main.tf`
+  (`local.kube_ovn_master_label`), so a chart bump that changes the default
+  cannot leave the hub unlabelled for it.
+  The chart is third-party: its `repository`, `chart` and `version` are
+  literals in `main.tf`, not selected by `oci_prefix`, and carry no
+  `# renovate:` annotation (Renovate's built-in `terraform` manager tracks
+  the pin).
+- garuda-cni gets the Kube-OVN CNI paths (`cniPaths`: conf dir
+  `/etc/cni/net.d`, shim bin dir `/opt/cni/bin`), Multus
+  `namespaceIsolation: true` (the backbone Subnet is namespaced) and the
+  matching `persistentConf` (the shim conf, whose `clusterNetwork` is
+  `/host/etc/cni/net.d/01-kube-ovn.conflist`). The Multus daemon's own `binDir`
+  stays the k3s one. Thick Multus ignores the shim request's `CNI_PATH`, so
+  the chart sets the daemon's own `CNI_PATH` to `/opt/cni/bin`; this value
+  must equal the `cnibin` volume's container mount path. Multus searches
+  `binDir` and `CNI_PATH`, so the k3s-shipped `bridge`/`host-local` of the
+  border NAD and Kube-OVN's binaries each resolve from their own directory.
+  Without it the garuda pre-install hook fails with `failed to find plugin
+  "kube-ovn" in path [/var/lib/rancher/k3s/data/cni]` (the gate run, k3s
+  `binDir` only).
+  `persistentConf` is **byte-exact**, not JSON-equal: the
+  `persist-multus-conf` init container writes this string, the daemon
+  generates its own `00-multus.conf`, and the e2e suite (`test_10_health.py`)
+  and the gate compare the two with `cmp`. The daemon's key order is
+  `binDir, capabilities, cniVersion, logLevel, name, clusterNetwork,
+  namespaceIsolation, type`; the same keys in another order (the first
+  version had the last two swapped) fails `cmp` on every node. The Helm
+  golden `tests/golden/garuda-cni-kube-ovn.yaml` pins the string; copy a
+  change from the generated file on a node, do not sort it.
+  Flannel mode (`kube_ovn = null`) passes none of these keys and renders
+  exactly as before.
+- the garuda chart gets `backboneMode: kube-ovn`, `backboneGateway`
+  (= first host of `backbone_subnet`) and `nodePinning.enabled: true`. In that
+  mode the chart renders, in addition to everything it renders in bridge mode:
+  - `Vpc` `<namespace>-backbone-vpc` and `Subnet` `<namespace>-backbone`
+    (Kube-OVN CRDs): the backbone lives in its own Vpc, so nothing in another
+    namespace can route to it. Subnet
+    `private: true` is deliberately not used: its ACL drops foreign-source
+    transit and OSPF hellos. `natOutgoing: false`, no acls.
+    The Vpc name must differ from the Subnet name: Kube-OVN refuses a Subnet
+    whose `spec.vpc` has the same name (`ValidateLogicalSwitchFailed`, "subnet
+    ... and vpc ... cannot have the same name"; the Subnet then stays
+    `Ready=False` and no pod gets a backbone address). That is why the Vpc
+    carries the `-vpc` suffix; the Subnet keeps the plain name the e2e suite
+    and operators read, and the NAD provider stays `backbone.<namespace>.ovn`.
+  - the `backbone` NAD switches to `type: kube-ovn` on provider
+    `backbone.<namespace>.ovn`; the NAD keeps its name, so `garuda_guest` and
+    the fabric MAP need no change. The `border` NAD is untouched.
+  - `ValidatingAdmissionPolicy` `garuda-backbone-port-security` (+ binding,
+    namespace-scoped, `Deny`): rejects any pod annotation
+    `<anything>.ovn.kubernetes.io/port_security: "true"`. Port security makes
+    OVN drop packets whose source address is not the pod's own, which silently
+    breaks OSPF and transit over the backbone. Kube-OVN's own `*.ovn.
+    kubernetes.io/*` writes are admitted (only the value `"true"` of that
+    one key is denied).
+  - `ValidatingAdmissionPolicy` `garuda-backbone-subnet-owner` (+ binding,
+    every namespace EXCEPT `<namespace>` and `kube-system`, `Deny`; the platform
+    never gates itself): Kube-OVN honours a pod's or
+    a namespace's `ovn.kubernetes.io/logical_switch` annotation without
+    checking the Subnet's or Vpc's `namespaces`, so any foreign pod naming
+    `<namespace>-backbone` got a backbone address (found on the stand). The
+    VAP denies Pods and Namespaces whose `*ovn[.<iface>].kubernetes.io/
+    logical_switch` value lists `<namespace>-backbone` (spec D12). It also denies
+    explicit `<namespace>/backbone` references in `k8s.v1.cni.cncf.io/networks`
+    and `v1.multus-cni.io/default-network` (comma lists or JSON selectors):
+    Kube-OVN reserves an IP/LSP before Multus namespaceIsolation rejects the
+    sandbox. Unqualified NAD names resolve in the pod's own namespace.
+    Foreign JSON selectors must not contain backslashes (including JSON
+    escapes), since CEL cannot decode JSON safely. This is the only restriction
+    applied to all foreign JSON selectors; nested options such as `cni-args`,
+    `bandwidth` and `portMappings` remain allowed unless both literal
+    `"<namespace>"` and `"backbone"` tokens occur. In that case nested objects
+    or braces inside strings fail closed against hiding the backbone reference.
+    Not
+    covered: an `IPPool` CR whose `spec.subnet` is the backbone, named
+    through `ovn.kubernetes.io/ip_pool`. That needs cluster-scoped
+    `kubeovn.io/ippools` rights, which is RBAC, not namespace isolation;
+    literal `ip_address`/`ip_pool` values stay inside the Subnet Kube-OVN
+    already selected (`ErrOutOfRange`).
+  - `MutatingAdmissionPolicy` `garuda-pin-node` (+ binding, namespace-scoped):
+    a pod annotated `net.garuda-tunnel/node: <k3s node name>` (set by
+    `garuda_guest`'s `node` input) gets `nodeSelector kubernetes.io/hostname:
+    <node>` at admission. CREATE only, `JSONPatch` (nodeSelector is an atomic
+    map), `failurePolicy: Fail`, `reinvocationPolicy: Never`. The pin only
+    works in Kube-OVN mode: on flannel every node is its own cluster.
+
+One cluster, one readiness gate: the garuda chart's `multus-readiness`
+pre-install/pre-upgrade hook waits for `kubectl wait node --all` Ready
+(`nodeReadyTimeout`), so in Kube-OVN mode a single NotReady edge node blocks
+every upgrade of the garuda chart on the hub until it is Ready again or the
+hook times out (the Job fails and Helm fails the upgrade). In bridge mode each
+node is its own cluster and only that node is affected. The gate can be
+skipped for one release with `multusReadiness.enabled=false`
+(`docs/operations/operator-runbook-sub-project-d-rollout.md`).
+
+Trap: an installed node cannot be switched between flannel and Kube-OVN in
+place — the OVN database remembers node IPs. Changing `kube_ovn` from or to
+`null` requires rebuilding the cluster (spec N1). `install_cni = false`
+together with `kube_ovn` is rejected: the operator's Multus would keep the
+k3s CNI paths and pods would never get a primary NIC.
+
+Trap: never replace the garuda release to deploy a chart change. `tofu apply
+-replace=...helm_release.garuda` (or a destroy/create of the release) deletes
+the admission policies, their bindings and the profile ConfigMaps and
+recreates them under the same names; the API server then serves the bindings
+with stale parameters and denies every fabric pod with `no params found for
+policy binding ... parameterNotFoundAction`, for as long as those objects
+exist (observed for over 15 minutes on the stand with all objects present).
+It is not a defect of the policies: only a restart of the API server (k3s on
+the hub) cleared it. Deploy chart changes as an upgrade (the chart is local,
+so Helm sees a change only through `Chart.yaml` `version`; the stand
+procedure is in `examples/local-stand/README.md`).
 
 ## Reloader (secret-triggered rollouts)
 

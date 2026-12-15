@@ -7,6 +7,15 @@ locals {
 
   # Public namespace of the pin above. Removing it keeps tag and digest alike.
   frr_sidecar_public_prefix = "ghcr.io/garuda-tunnel/"
+
+  # The label kube-ovn-chart v1.17.3 schedules ovn-central on (its values.yaml
+  # default MASTER_NODES_LABEL "kube-ovn/role=master", split on "="). The hub
+  # node gets it, the controller pin selects on it, and the chart is told it
+  # explicitly so a chart bump that changes the default cannot split the three.
+  kube_ovn_master_label = {
+    key   = "kube-ovn/role"
+    value = "master"
+  }
 }
 
 # MAP-injected sidecars take their image from the profile ConfigMaps, so the
@@ -58,11 +67,174 @@ resource "helm_release" "garuda_cni" {
   wait             = true
   timeout          = 600
 
+  # Kube-OVN installs into the standard CNI paths (not k3s'), and the backbone
+  # is a namespaced Kube-OVN Subnet, so Multus needs namespace isolation and
+  # a persistent shim conf delegating to the kube-ovn conflist. Helm
+  # deep-merges this over the chart's flannel defaults; daemon-config binDir
+  # stays the k3s one; the chart adds shimHostDir to the daemon's CNI_PATH.
+  # A 0/1-element list, not `cond ? {} : {...}`: a nested object cannot unify
+  # with {} and a typed {} would render null keys into the values.
+  values = [
+    yamlencode(merge(
+      {
+        namespace  = var.namespace
+        installCni = var.install_cni
+      },
+      var.kube_ovn == null ? [] : [{
+        cniPaths = {
+          confHostDir = "/etc/cni/net.d"
+          shimHostDir = "/opt/cni/bin"
+        }
+        namespaceIsolation = true
+        persistentConf     = "{\"binDir\":\"/var/lib/rancher/k3s/data/cni\",\"capabilities\":{\"portMappings\":true},\"cniVersion\":\"0.3.1\",\"logLevel\":\"verbose\",\"name\":\"multus-cni-network\",\"clusterNetwork\":\"/host/etc/cni/net.d/01-kube-ovn.conflist\",\"namespaceIsolation\":true,\"type\":\"multus-shim\"}"
+      }]...
+    ))
+  ]
+
+  # Kube-OVN is the primary CNI in one-cluster mode: Multus must come after it.
+  depends_on = [helm_release.kube_ovn]
+}
+
+# Kube-OVN mode (spec 5.3). The chart's ovn-central already carries a required
+# node affinity on MASTER_NODES_LABEL, so labelling the hub is what keeps the
+# OVN DB there. kube-ovn-controller is a different story: chart v1.17.3
+# controller-deploy.yaml has only a preferredDuringScheduling affinity and a
+# fixed nodeSelector (kubernetes.io/os), and no value to change either, so the
+# spike saw it land on an edge node and edge recovery depend on it. The MAP
+# below adds the hub nodeSelector at admission instead. See README.
+resource "kubernetes_labels" "kube_ovn_master" {
+  count = var.kube_ovn == null ? 0 : 1
+
+  api_version = "v1"
+  kind        = "Node"
+  metadata {
+    name = var.kube_ovn.master_node
+  }
+  labels = {
+    (local.kube_ovn_master_label.key) = local.kube_ovn_master_label.value
+  }
+
+  # Own field manager: Kube-OVN writes its own node labels, a re-apply must not
+  # adopt them.
+  field_manager = "garuda-k8s-kube-ovn"
+}
+
+resource "kubernetes_manifest" "kube_ovn_controller_pin" {
+  count = var.kube_ovn == null ? 0 : 1
+
+  manifest = {
+    apiVersion = "admissionregistration.k8s.io/v1"
+    kind       = "MutatingAdmissionPolicy"
+    metadata = {
+      name = "garuda-pin-kube-ovn-controller"
+    }
+    spec = {
+      failurePolicy      = "Fail"
+      reinvocationPolicy = "Never"
+      matchConstraints = {
+        resourceRules = [{
+          apiGroups   = [""]
+          apiVersions = ["v1"]
+          operations  = ["CREATE"]
+          resources   = ["pods"]
+        }]
+      }
+      matchConditions = [{
+        name       = "is-kube-ovn-controller"
+        expression = "object.metadata.?labels['app'].orValue(\"\") == \"kube-ovn-controller\""
+      }]
+      mutations = [{
+        # JSONPatch, not ApplyConfiguration: PodSpec.nodeSelector is
+        # +mapType=atomic and "apply configurations may not modify atomic
+        # structs, maps or arrays" (k8s MAP docs). An `add` on the leaf key
+        # keeps the chart's own kubernetes.io/os selector; the branch for a
+        # pod without nodeSelector creates the map. The key has a slash, so
+        # the JSON pointer escapes it as ~1.
+        patchType = "JSONPatch"
+        jsonPatch = {
+          expression = join(" ", [
+            "has(object.spec.nodeSelector)",
+            "? [JSONPatch{op: \"add\", path: \"/spec/nodeSelector/${replace(local.kube_ovn_master_label.key, "/", "~1")}\", value: \"${local.kube_ovn_master_label.value}\"}]",
+            ": [JSONPatch{op: \"add\", path: \"/spec/nodeSelector\", value: {\"${local.kube_ovn_master_label.key}\": \"${local.kube_ovn_master_label.value}\"}}]",
+          ])
+        }
+      }]
+    }
+  }
+}
+
+resource "kubernetes_manifest" "kube_ovn_controller_pin_binding" {
+  count = var.kube_ovn == null ? 0 : 1
+
+  manifest = {
+    apiVersion = "admissionregistration.k8s.io/v1"
+    kind       = "MutatingAdmissionPolicyBinding"
+    metadata = {
+      name = "garuda-pin-kube-ovn-controller"
+    }
+    spec = {
+      policyName = "garuda-pin-kube-ovn-controller"
+      matchResources = {
+        namespaceSelector = {
+          matchLabels = {
+            "kubernetes.io/metadata.name" = "kube-system"
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [kubernetes_manifest.kube_ovn_controller_pin]
+}
+
+# Same propagation latency as time_sleep.map_propagation below (~3-5 s from
+# binding creation to enforcement), but it must sit BEFORE the release that
+# creates the first kube-ovn-controller pod, and map_propagation is downstream
+# of helm_release.garuda — reusing it would be a cycle.
+resource "time_sleep" "kube_ovn_pin_propagation" {
+  count = var.kube_ovn == null ? 0 : 1
+
+  create_duration = "10s"
+  depends_on      = [kubernetes_manifest.kube_ovn_controller_pin_binding]
+}
+
+# Third-party chart from its upstream repo: repository, chart and version are
+# literals and intentionally carry NO Renovate annotation. Renovate's built-in
+# terraform manager lists a helm_release with a literal repository/chart/
+# version on its own (docs/AGENTS-platform.md, "Dependency management &
+# repin", third-party helm_release).
+resource "helm_release" "kube_ovn" {
+  count = var.kube_ovn == null ? 0 : 1
+
+  name             = "kube-ovn"
+  namespace        = "kube-system"
+  create_namespace = false
+  repository       = "https://kubeovn.github.io/kube-ovn/"
+  chart            = "kube-ovn"
+  version          = "v1.17.3"
+  wait             = true
+  timeout          = 900
+
   values = [
     yamlencode({
-      namespace  = var.namespace
-      installCni = var.install_cni
+      MASTER_NODES       = var.kube_ovn.master_node_ip
+      MASTER_NODES_LABEL = "${local.kube_ovn_master_label.key}=${local.kube_ovn_master_label.value}"
+      networking = {
+        IFACE = var.kube_ovn.iface
+      }
+      ipv4 = {
+        POD_CIDR    = var.kube_ovn.pod_cidr
+        POD_GATEWAY = var.kube_ovn.pod_gateway
+        SVC_CIDR    = var.kube_ovn.svc_cidr
+      }
     })
+  ]
+
+  # The label is what the chart's own ovn-central affinity selects on; the
+  # sleep lets the pin be enforced before the release creates the controller pod.
+  depends_on = [
+    kubernetes_labels.kube_ovn_master,
+    time_sleep.kube_ovn_pin_propagation,
   ]
 }
 
@@ -85,6 +257,16 @@ resource "helm_release" "garuda" {
       },
       # Helm deep-merges this over the chart's podReaper defaults.
       var.pod_reaper_max_unready == null ? {} : { podReaper = { maxUnready = var.pod_reaper_max_unready } },
+      # Kube-OVN mode: the backbone becomes a kube-ovn attachment on an isolated
+      # Vpc/Subnet (Subnet gateway = first host of backbone_subnet) and the
+      # node-pin MAP behind net.garuda-tunnel/node is rendered (only meaningful
+      # when one cluster spans all nodes). Same 0/1-element list as garuda_cni
+      # so the default values string stays byte-identical.
+      var.kube_ovn == null ? [] : [{
+        backboneMode    = "kube-ovn"
+        backboneGateway = cidrhost(var.backbone_subnet, 1)
+        nodePinning     = { enabled = true }
+      }]...
     ))
   ]
 

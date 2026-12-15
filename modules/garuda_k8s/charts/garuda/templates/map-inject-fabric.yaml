@@ -23,6 +23,10 @@
 #     sysctls injection is idempotent: each sysctl is only added if not already present in the pod spec.
 #     pods MUST declare spec.securityContext.sysctls (can be [] or a pre-populated list) for the
 #     array-init guard to work correctly.
+#   - The policy matches CREATE and UPDATE, so it also sees already-mutated pods (controllers
+#     merge-patch the main pods resource). Every mutation must be idempotent on UPDATE:
+#     ApplyConfiguration merges lists by name key, JSONPatch `add` on an existing member replaces
+#     it with the same value, and every `add .../-` append to an atomic list is guarded by exists().
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicy
 metadata:
@@ -214,22 +218,25 @@ spec:
             [JSONPatch{op: "add", path: "/spec/securityContext/sysctls/-",
                       value: Object.spec.securityContext.sysctls{
                         name: "net.ipv4.conf.all.rp_filter", value: "2"}}]
-          ) + [
-            JSONPatch{op: "add", path: "/spec/volumes/-",
-                     value: Object.spec.volumes{
-                       name: "garuda-intent",
-                       downwardAPI: Object.spec.volumes.downwardAPI{
-                         items: [
-                           Object.spec.volumes.downwardAPI.items{
-                             path: "annotations",
-                             fieldRef: Object.spec.volumes.downwardAPI.items.fieldRef{
-                               fieldPath: "metadata.annotations"
-                             }
-                           }
-                         ]
-                       }
-                     }}
-          ]
+          ) + (
+            (has(object.spec.volumes) &&
+             object.spec.volumes.exists(v, v.name == "garuda-intent")) ?
+            [] :
+            [JSONPatch{op: "add", path: "/spec/volumes/-",
+                      value: Object.spec.volumes{
+                        name: "garuda-intent",
+                        downwardAPI: Object.spec.volumes.downwardAPI{
+                          items: [
+                            Object.spec.volumes.downwardAPI.items{
+                              path: "annotations",
+                              fieldRef: Object.spec.volumes.downwardAPI.items.fieldRef{
+                                fieldPath: "metadata.annotations"
+                              }
+                            }
+                          ]
+                        }
+                      }}]
+          )
 ---
 # MAPBinding: ospf-router profile
 apiVersion: admissionregistration.k8s.io/v1

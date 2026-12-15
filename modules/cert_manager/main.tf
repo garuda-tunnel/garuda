@@ -33,6 +33,17 @@ locals {
     for _ in(length(var.extra_args) > 0 ? [1] : []) : { extraArgs = var.extra_args }
   ]...)
 
+  # Only when pinned, so the default values stay byte-identical. The chart
+  # (v1.18.2) has one nodeSelector per workload; no global key covers all four.
+  node_selector_values = merge([
+    for _ in(length(var.node_selector) > 0 ? [1] : []) : {
+      nodeSelector    = var.node_selector
+      webhook         = { nodeSelector = var.node_selector }
+      cainjector      = { nodeSelector = var.node_selector }
+      startupapicheck = { nodeSelector = var.node_selector }
+    }
+  ]...)
+
   issuer_extra_values = merge(concat(
     [
       for _ in(local.rfc2136_enabled ? [1] : []) : {
@@ -104,6 +115,7 @@ resource "helm_release" "cert_manager" {
       }
       },
       local.controller_extra_values,
+      local.node_selector_values,
     ))
   ]
 }

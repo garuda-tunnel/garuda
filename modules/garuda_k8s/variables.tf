@@ -25,7 +25,7 @@ variable "namespace" {
 }
 
 variable "backbone_subnet" {
-  description = "CIDR for the host-side `backbone` bridge IPAM, for example 10.42.0.0/24."
+  description = "CIDR for the host-side `backbone` IPAM, for example 10.250.0.0/24. With kube_ovn set it must not overlap the pod and service CIDRs (defaults 10.42.0.0/16 and 10.43.0.0/16)."
   type        = string
 
   validation {
@@ -35,7 +35,7 @@ variable "backbone_subnet" {
 }
 
 variable "border_subnet" {
-  description = "CIDR for the host-side `border` bridge IPAM, for example 10.43.0.0/24."
+  description = "CIDR for the host-side `border` bridge IPAM, for example 10.251.0.0/24. With kube_ovn set it must not overlap the pod and service CIDRs (defaults 10.42.0.0/16 and 10.43.0.0/16)."
   type        = string
 
   validation {
@@ -125,5 +125,79 @@ EOT
   validation {
     condition     = var.pod_reaper_max_unready == null || can(regex("^[1-9][0-9]*[smh]$", var.pod_reaper_max_unready))
     error_message = "pod_reaper_max_unready must be null or match ^[1-9][0-9]*[smh]$, for example 600s."
+  }
+}
+
+variable "kube_ovn" {
+  description = <<EOT
+Opt-in Kube-OVN primary CNI for the one-cluster (host mesh) topology: the
+module installs Kube-OVN as its own helm_release before garuda-cni and pins
+kube-ovn-controller and ovn-central to the hub node. Null (default) keeps
+flannel + the bridge backbone. Requires install_cni = true: the module's own
+Multus is what gets the Kube-OVN CNI paths.
+Trap: an installed node cannot be switched between modes in place (the OVN DB
+remembers node IPs); rebuild the cluster (spec N1).
+EOT
+  type = object({
+    master_node    = string # k3s node name of the hub, e.g. "hub"
+    master_node_ip = string # its node IP (mesh address), e.g. "10.200.0.10"
+    iface          = string # tunnel interface, e.g. "mesh0"
+    pod_cidr       = optional(string, "10.42.0.0/16")
+    pod_gateway    = optional(string, "10.42.0.1")
+    svc_cidr       = optional(string, "10.43.0.0/16")
+  })
+  default = null
+
+  validation {
+    condition     = var.kube_ovn == null || can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.kube_ovn.master_node)) && length(var.kube_ovn.master_node) <= 253
+    error_message = "kube_ovn.master_node must be a DNS-1123 subdomain (the k3s node name of the hub): lowercase letters, digits, '-' or '.', starting and ending with an alphanumeric, at most 253 characters."
+  }
+
+  # cidrhost() also accepts IPv6 ("fd00::1/32" parses), so the colon check is
+  # what keeps MASTER_NODES IPv4: Kube-OVN's node-to-node Geneve tunnel is IPv4.
+  validation {
+    condition     = var.kube_ovn == null || (can(cidrhost("${var.kube_ovn.master_node_ip}/32", 0)) && !strcontains(var.kube_ovn.master_node_ip, ":"))
+    error_message = "kube_ovn.master_node_ip must be a valid IPv4 address, e.g. 10.200.0.10 (IPv6 is not supported)."
+  }
+
+  validation {
+    condition     = var.kube_ovn == null || can(regex("^[a-z][a-z0-9]{0,14}$", var.kube_ovn.iface))
+    error_message = "kube_ovn.iface must match ^[a-z][a-z0-9]{0,14}$ (a Linux interface name)."
+  }
+
+  validation {
+    condition     = var.kube_ovn == null || (can(cidrhost(var.kube_ovn.pod_cidr, 0)) && can(cidrhost(var.kube_ovn.svc_cidr, 0)) && can(cidrhost("${var.kube_ovn.pod_gateway}/32", 0)) && !strcontains(var.kube_ovn.pod_gateway, ":"))
+    error_message = "kube_ovn.pod_cidr and kube_ovn.svc_cidr must be CIDRs and kube_ovn.pod_gateway an IPv4 address."
+  }
+
+  # cidrcontains(prefix, ip_or_cidr) is true only when the second argument lies
+  # inside the first; it is not symmetric for two prefixes (a wider second
+  # argument is "not contained"), so every prefix pair is checked both ways
+  # through the network address (cidrhost(x, 0)). CIDR blocks nest or are
+  # disjoint, which makes the two directions complete.
+  validation {
+    condition     = var.kube_ovn == null || cidrcontains(var.kube_ovn.pod_cidr, var.kube_ovn.pod_gateway)
+    error_message = "kube_ovn.pod_gateway must lie inside kube_ovn.pod_cidr (Kube-OVN assigns it to the ovn-cluster ClusterRole router port; outside the subnet pods cannot reach it)."
+  }
+
+  validation {
+    condition     = var.kube_ovn == null || !(cidrcontains(var.kube_ovn.pod_cidr, cidrhost(var.kube_ovn.svc_cidr, 0)) || cidrcontains(var.kube_ovn.svc_cidr, cidrhost(var.kube_ovn.pod_cidr, 0)))
+    error_message = "kube_ovn.pod_cidr and kube_ovn.svc_cidr must not overlap."
+  }
+
+  # The backbone is a Kube-OVN Subnet routed by the hub, and the border bridge
+  # is host-local: an address range shared with pods or services would be
+  # ambiguous in the OVN logical topology and in the host routing table.
+  validation {
+    condition     = var.kube_ovn == null || alltrue([for c in [var.backbone_subnet, var.border_subnet] : !(cidrcontains(var.kube_ovn.pod_cidr, cidrhost(c, 0)) || cidrcontains(c, cidrhost(var.kube_ovn.pod_cidr, 0)) || cidrcontains(var.kube_ovn.svc_cidr, cidrhost(c, 0)) || cidrcontains(c, cidrhost(var.kube_ovn.svc_cidr, 0)))])
+    error_message = "backbone_subnet and border_subnet must not overlap kube_ovn.pod_cidr or kube_ovn.svc_cidr (pick ranges outside the cluster pod and service CIDRs, e.g. 10.250.0.0/24 and 10.251.0.0/24 with the default k3s CIDRs)."
+  }
+
+  # Kube-OVN replaces the k3s CNI: only the module's own Multus gets the
+  # Kube-OVN paths; the operator's would keep flannel and pods would never
+  # get a primary NIC.
+  validation {
+    condition     = var.kube_ovn == null || var.install_cni
+    error_message = "kube_ovn requires install_cni = true: the module's own Multus is configured for the Kube-OVN primary CNI."
   }
 }

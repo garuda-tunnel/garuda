@@ -1,0 +1,44 @@
+{{- if eq .Values.backboneMode "kube-ovn" }}
+# Kube-OVN backbone (one-cluster topology, spec 5.3 / D12): an isolated Vpc
+# holding the backbone Subnet. Isolation comes from the Vpc: Kube-OVN routes
+# ovn-default <-> any Subnet of the *default* VPC through the cluster router,
+# but a Subnet in its own Vpc has no route to ovn-default, so a pod in another
+# namespace cannot reach the backbone. Subnet `private: true` is NOT used: in
+# v1.17.3 SetLogicalSwitchPrivate installs a default drop of `ip` and allows
+# only cidr->cidr (plus the node CIDR), which drops foreign-source transit and
+# OSPF hellos to 224.0.0.5 (spike G1). No acls either, for the same reason.
+#
+# Names: <namespace>-backbone, with a distinct -vpc suffix for the OVN router.
+# Kube-OVN rejects a Subnet and its Vpc sharing a name. The provider is
+# <NAD name>.<NAD namespace>.ovn, not derived from the Subnet name: the
+# `backbone` NAD and Subnet both use backbone.<namespace>.ovn.
+# CRDs are cluster-scoped (kubeovn.io/v1,
+# installed by the kube-ovn release), hence no metadata.namespace.
+#
+# natOutgoing: false keeps source addresses intact end-to-end (identity-aware
+# features like the pinning portal rely on them), same as isGateway=false /
+# ipMasq=false in bridge mode.
+apiVersion: kubeovn.io/v1
+kind: Vpc
+metadata:
+  name: {{ printf "%s-backbone-vpc" .Values.namespace | quote }}
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  namespaces:
+    - {{ .Values.namespace | quote }}
+---
+apiVersion: kubeovn.io/v1
+kind: Subnet
+metadata:
+  name: {{ printf "%s-backbone" .Values.namespace | quote }}
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  protocol: IPv4
+  cidrBlock: {{ .Values.backboneSubnet | quote }}
+  gateway: {{ required "backboneGateway is required when backboneMode is kube-ovn" .Values.backboneGateway | quote }}
+  vpc: {{ printf "%s-backbone-vpc" .Values.namespace | quote }}
+  provider: {{ printf "backbone.%s.ovn" .Values.namespace | quote }}
+  natOutgoing: false
+{{- end -}}

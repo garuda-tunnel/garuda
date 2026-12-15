@@ -88,3 +88,46 @@ run "reserved_tld_with_prod_acme_fails" {
   }
   expect_failures = [terraform_data.contact_email_guard]
 }
+
+# Validates: node_selector pins every workload the cert-manager chart deploys
+# to the selected node, so ACME/DNS traffic leaves from a predictable address.
+# Code: variables.tf::node_selector, main.tf::helm_release.cert_manager.
+# Assertion: the decoded release values carry nodeSelector on the controller
+#   and on the webhook, cainjector and startupapicheck sub-sections, equal to
+#   the input (chart v1.18.2 keys; the chart's own kubernetes.io/os: linux
+#   default is merged underneath by Helm).
+# Method: Plan with mock providers, yamldecode values[0] and compare to inputs.
+run "node_selector_pins_every_chart_workload" {
+  command = plan
+
+  variables {
+    node_selector = { "kubernetes.io/hostname" = "hub" }
+  }
+
+  assert {
+    condition = alltrue([
+      for v in [
+        yamldecode(helm_release.cert_manager.values[0]).nodeSelector,
+        yamldecode(helm_release.cert_manager.values[0]).webhook.nodeSelector,
+        yamldecode(helm_release.cert_manager.values[0]).cainjector.nodeSelector,
+        yamldecode(helm_release.cert_manager.values[0]).startupapicheck.nodeSelector,
+      ] : v == var.node_selector
+    ])
+    error_message = "node_selector must reach nodeSelector of the controller, webhook, cainjector and startupapicheck."
+  }
+}
+
+# Validates: the default (empty) node_selector leaves the rendered values
+# byte-identical to before the input existed (no nodeSelector / webhook /
+# cainjector / startupapicheck keys at all, not empty ones).
+# Code: main.tf::helm_release.cert_manager
+# Assertion: values[0] equals the exact legacy default document.
+# Method: Plan with defaults and compare the encoded values string.
+run "node_selector_default_values_unchanged" {
+  command = plan
+
+  assert {
+    condition     = helm_release.cert_manager.values[0] == yamlencode({ installCRDs = true, config = { enableGatewayAPI = true } })
+    error_message = "default cert-manager values must be unchanged by the node_selector input."
+  }
+}

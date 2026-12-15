@@ -1,3 +1,7 @@
+{{- /* persistentConf is written verbatim to the node's CNI dir: a string that
+is not JSON would break every sandbox at boot, and the schema cannot check it
+(contentMediaType is only an annotation). Fail the render instead. */ -}}
+{{- if not (mustFromJson .Values.persistentConf) }}{{ end -}}
 {{- if .Values.installCni }}
 # Adapted from k8snetworkplumbingwg/multus-cni v4.2.4:
 #   deployments/multus-daemonset-thick.yml
@@ -9,7 +13,14 @@
 #     confDir=/var/lib/rancher/k3s/agent/etc/cni/net.d and
 #     binDir=/var/lib/rancher/k3s/data/cni.
 #   * Rancher hardened Multus v4.2.4 image pinned from rke2-multus v4.2.413.
-# Re-vendoring procedure: see templates/multus/NOTES.md.
+#   * Templated: versions.multus_image (both images), cniPaths.confHostDir and
+#     cniPaths.shimHostDir (hostPaths and the install-multus-binary target),
+#     the namespace isolation flag (daemon-config.json) and the
+#     persist-multus-conf init container's CONF from persistentConf.
+#     When shimHostDir differs from the k3s binDir, set the daemon's CNI_PATH
+#     too: thick Multus ignores the shim request's CNI_PATH. Its value must
+#     equal the cnibin container mount path (/opt/cni/bin in Kube-OVN mode).
+# Re-vendoring procedure: see ../vendored-cni-NOTES.md.
 #
 # Note:
 #   This deployment file is designed for 'quickstart' of multus, easy installation to test it,
@@ -155,7 +166,8 @@ data:
         "binDir": "/var/lib/rancher/k3s/data/cni",
         "cniConfigDir": "/host/etc/cni/net.d",
         "multusConfigFile": "auto",
-        "multusAutoconfigDir": "/host/etc/cni/net.d"
+        "multusAutoconfigDir": "/host/etc/cni/net.d"{{ if .Values.namespaceIsolation }},
+        "namespaceIsolation": true{{ end }}
     }
 ---
 apiVersion: apps/v1
@@ -242,6 +254,11 @@ spec:
             - mountPath: /etc/cni/multus/net.d
               name: multus-conf-dir
           env:
+            {{- if ne .Values.cniPaths.shimHostDir "/var/lib/rancher/k3s/data/cni" }}
+            # The daemon does not inherit the shim request's CNI_PATH.
+            - name: CNI_PATH
+              value: "/opt/cni/bin"
+            {{- end }}
             - name: MULTUS_NODE_NAME
               valueFrom:
                 fieldRef:
@@ -252,7 +269,7 @@ spec:
           command:
             - "/install_multus"
             - "-d"
-            - "/host/var/lib/rancher/k3s/data/cni"
+            - {{ printf "/host%s" .Values.cniPaths.shimHostDir | quote }}
             - "-t"
             - "thick"
           resources:
@@ -263,7 +280,7 @@ spec:
             privileged: true
           volumeMounts:
             - name: cnibin
-              mountPath: /host/var/lib/rancher/k3s/data/cni
+              mountPath: {{ printf "/host%s" .Values.cniPaths.shimHostDir }}
               mountPropagation: Bidirectional
         # The daemon deletes its generated 00-multus.conf on SIGTERM (every
         # reboot and every kube-multus rollout), so the node would boot with
@@ -284,7 +301,7 @@ spec:
               mv /host/etc/cni/net.d/.00-multus-persistent.tmp /host/etc/cni/net.d/00-multus-persistent.conf
           env:
             - name: CONF
-              value: '{"binDir":"/var/lib/rancher/k3s/data/cni","capabilities":{"bandwidth":true,"portMappings":true},"cniVersion":"0.3.1","logLevel":"verbose","name":"multus-cni-network","clusterNetwork":"/host/etc/cni/net.d/10-flannel.conflist","type":"multus-shim"}'
+              value: {{ printf "'%s'" (.Values.persistentConf | replace "'" "''") }}
           securityContext:
             privileged: true
           volumeMounts:
@@ -294,10 +311,10 @@ spec:
       volumes:
         - name: cni
           hostPath:
-            path: /var/lib/rancher/k3s/agent/etc/cni/net.d
+            path: {{ .Values.cniPaths.confHostDir }}
         - name: cnibin
           hostPath:
-            path: /var/lib/rancher/k3s/data/cni
+            path: {{ .Values.cniPaths.shimHostDir }}
         - name: k3s-data
           hostPath:
             path: /var/lib/rancher/k3s/data

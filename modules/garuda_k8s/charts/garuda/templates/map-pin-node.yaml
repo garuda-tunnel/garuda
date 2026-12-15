@@ -1,0 +1,69 @@
+{{- if and (eq .Values.backboneMode "kube-ovn") .Values.nodePinning.enabled }}
+# MutatingAdmissionPolicy: garuda-pin-node
+# API: admissionregistration.k8s.io/v1 (GA, k3s v1.36.1+k3s1)
+# Kube-OVN mode only: with one cluster over the host mesh a workload may have
+# to run on a specific node (e.g. the hub). garuda_guest sets the annotation
+# net.garuda-tunnel/node=<k3s node name>; this MAP turns it into a
+# nodeSelector kubernetes.io/hostname=<node> at admission. The annotation is
+# NOT part of the intent hash (plan 2 Review Focus 4: adding a key would roll
+# the whole fleet).
+#
+# CREATE only (plan 2 Review Focus 3): spec.nodeSelector cannot change after
+# the pod is created, so a new or changed pin takes effect only on new pods
+# (the annotation changes the pod template, which replaces them). It is kept
+# apart from the fabric MAP because it is optional and independent of the
+# profile; garuda-validate-intent still requires the profile label on any pod
+# that carries net.garuda-tunnel/* annotations.
+#
+# JSONPatch, not ApplyConfiguration: PodSpec.nodeSelector is +mapType=atomic
+# and "apply configurations may not modify atomic structs, maps or arrays"
+# (k8s MAP docs) — same ruling as the kube-ovn-controller pin in
+# modules/garuda_k8s/main.tf. The leaf-key `add` keeps any nodeSelector the
+# pod already carries; the other branch creates the map. The slash in the key
+# is JSON-pointer-escaped as ~1. Verified with the k8s v0.36.1 admission CEL
+# compiler: compiles under HasPatchTypes and yields both patches.
+#
+# CEL invariants: has() guard on annotations (E1), no `#`, no .?['key'] (k3s v1.36.1).
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: garuda-pin-node
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-node-pin
+      expression: >
+        has(object.metadata.annotations) && 'net.garuda-tunnel/node' in object.metadata.annotations
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >
+          has(object.spec.nodeSelector) ?
+          [JSONPatch{op: "add", path: "/spec/nodeSelector/kubernetes.io~1hostname", value: object.metadata.annotations['net.garuda-tunnel/node']}] :
+          [JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"kubernetes.io/hostname": object.metadata.annotations['net.garuda-tunnel/node']}}]
+---
+# MutatingAdmissionPolicyBinding: garuda-pin-node-binding
+# No paramRef: the node name comes from the pod annotation, not a ConfigMap.
+# Scoped to this namespace only (the MAP object itself is cluster-scoped).
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: garuda-pin-node-binding
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  policyName: garuda-pin-node
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Values.namespace | quote }}
+{{- end -}}

@@ -10,6 +10,7 @@ output "workloads" {
     module.wireguard_kube_hub_ros,
     [module.cert_manager, module.k8s_gateway_bootstrap, module.border_router],
     values(module.wireguard_kube_hub),
+    values(module.border_router_edge),
     [
       module.firezone_kube,
       module.ipt_server_kube,
@@ -21,6 +22,11 @@ output "workloads" {
 output "mtu_policy" {
   description = "Site MTU policy (not sensitive); the local-stand e2e output publishes it for the pytest suite."
   value       = { site_mtu = local.mtu_policy.site_mtu }
+}
+
+output "egress_deployments" {
+  description = "Deployment that owns each ipt_server egress role (edge keys and \"border\"): wg-<edge> per-node, border-router-<edge> in one-cluster mode, border-router for the hub border. The local-stand e2e output publishes it for the pytest suite."
+  value       = local.egress_deployments
 }
 
 output "ipt_route_groups_egress" {

@@ -18,6 +18,7 @@ stands with a private zone.
 | `rfc2136` | object (sensitive) | `null` | `{ nameserver, tsig_key_name, tsig_algorithm = "HMACSHA256", tsig_secret }`; required when `solver = "rfc2136"`. The secret goes into a Secret in the `cert-manager` namespace via a sensitive Helm value. |
 | `acme_ca_bundle` | string | `null` | PEM CA bundle for the ACME server TLS certificate; base64-encoded into `spec.acme.caBundle`. |
 | `extra_args` | list(string) | `[]` | Extra cert-manager controller arguments (Helm `extraArgs`), e.g. `--dns01-recursive-nameservers-only`. |
+| `node_selector` | map(string) | `{}` | Pin every cert-manager workload (controller, webhook, cainjector, startupapicheck) to nodes with these labels (Helm `nodeSelector`). Use it when ACME/DNS traffic must leave from a predictable node address (the hub in one-cluster mode); empty adds no key. |
 
 ## Outputs
 

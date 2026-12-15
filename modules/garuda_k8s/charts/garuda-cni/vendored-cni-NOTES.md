@@ -8,7 +8,22 @@
 Re-vendoring procedure: download new upstream YAML, replace the file in this
 directory (`templates/multus-daemonset.yaml`),
 re-wrap each document in `{{- if .Values.installCni }}` … `{{- end }}`,
-bump the tag table above, preserve the k3s-native CNI paths documented in
+bump the tag table above, and re-apply everything the upstream file hardcodes
+but this chart templates (each is a Helm expression in the current file; diff
+against the old copy, not against upstream):
+- `{{ .Values.versions.multus_image }}` for both images;
+- `{{ .Values.cniPaths.confHostDir }}` (volume `cni` hostPath) and
+  `{{ .Values.cniPaths.shimHostDir }}` (volume `cnibin` hostPath and the
+  `install-multus-binary -d` target);
+- `{{ if .Values.namespaceIsolation }}, "namespaceIsolation": true{{ end }}`
+  in `daemon-config.json`, with `binDir` kept at the k3s path;
+- the daemon's `CNI_PATH={{ .Values.cniPaths.shimHostDir }}` when `shimHostDir`
+  differs from the k3s `binDir`: thick Multus ignores the shim request's
+  `CNI_PATH`. This value must equal the `cnibin` container mount path
+  (`/opt/cni/bin` in Kube-OVN mode);
+- the `persist-multus-conf` init container writing `.Values.persistentConf`
+  (apostrophes doubled, see the template).
+Then preserve the k3s-native CNI paths documented in
 `https://docs.k3s.io/networking/multus-ipams` and the `kube-multus` resources
 (memory limit 256Mi, no CPU limit; upstream's 100m/50Mi starves the daemon after
 a reboot, issue #179), re-check the `persist-multus-conf` init container's

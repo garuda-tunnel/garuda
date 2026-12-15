@@ -1,3 +1,4 @@
+{{- if eq .Values.backboneMode "bridge" }}
 apiVersion: k8s.cni.cncf.io/v1
 kind: NetworkAttachmentDefinition
 metadata:
@@ -20,3 +21,27 @@ spec:
         "ranges": [[{ "subnet": {{ .Values.backboneSubnet | quote }} }]]
       }
     }
+{{- else }}
+# Kube-OVN mode (one-cluster topology, spec 5.3): the backbone is a Kube-OVN
+# attachment. The Subnet with the same provider lives in backbone-kube-ovn.yaml
+# (isolated Vpc, no `private`: its ACL would drop foreign-source transit and
+# OSPF hellos to 224.0.0.5, spec D12). IPAM is Kube-OVN's: the controller
+# allocates each pod's backbone address dynamically from the Subnet's
+# backboneSubnet (garuda_guest emits no ip_address annotation). The NAD keeps
+# its name `backbone`: the MAP and garuda_guest reference it by name.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: backbone
+  namespace: {{ .Values.namespace | quote }}
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  config: |
+    {
+      "cniVersion": "0.3.1",
+      "type": "kube-ovn",
+      "server_socket": "/run/openvswitch/kube-ovn-daemon.sock",
+      "provider": {{ printf "%s.%s.ovn" "backbone" .Values.namespace | quote }}
+    }
+{{- end }}

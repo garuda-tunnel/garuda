@@ -34,15 +34,96 @@ Defaults reproduce the cloud plan. A local stand can turn pieces off:
 | `host_lan_alias` | `"169.254.1.1"` | Next hop of the node's return route, deliberately outside `border_subnet`. Avoid on Calico clusters, where this address is the pod gateway. |
 | `pod_reaper_max_unready` | `null` | `podReaper.maxUnready` override on every cluster: how long a crash-looping unready pod is tolerated before eviction, for example `"600s"`. |
 | `ipt_powerdns_extra_config` | `""` | Raw PowerDNS Recursor YAML drop-in for the ipt-server workload Recursor (`forward_zones_recurse`, `dnssec.negative_trustanchors`); empty adds nothing. |
+| `one_cluster` | `null` | Collapse the site onto the hub k3s cluster over the host mesh (Kube-OVN, per-edge bare border-routers, node pins). Rebuild-only; see "One cluster" below. |
 
 The gated resources use `count`; `moved` blocks in `main.tf` keep their state
 addresses (`x` to `x[0]`) so default plans show no destroy/create.
+
+## One cluster (`one_cluster`)
+
+Default (`null`) is today's topology: one k3s cluster per node, a WireGuard
+tunnel per edge, flannel on every cluster. Setting `one_cluster` collapses the
+site onto the **hub** k3s cluster, whose nodes are joined over the host mesh
+the infra unit builds (`infra/` output `mesh`; see `examples/local-stand`):
+
+```hcl
+one_cluster = {
+  hub_node       = "hub"         # k3s node name of the hub
+  hub_node_ip    = "10.200.0.10" # its mesh address (Kube-OVN MASTER_NODES)
+  mesh_interface = "mesh0"       # Kube-OVN tunnel interface
+  pod_mtu        = 1280          # 1280..1420; becomes mtu_policy.site_mtu
+}
+```
+
+What changes:
+
+- **No edge clusters.** `garuda_k8s` (edges), the `wireguard_tunnel`
+  key-pairs and every WireGuard deployment (`wg-<edge>`, hub and edge side)
+  are not planned; the edge provider pair is not configured.
+- **A bare border-router per edge** (`border-router-<edge>`) runs on the hub
+  cluster, pinned to node `<edge>`: the same `border` profile and the same
+  chart as the hub `border-router`, owning that edge's local border egress
+  (dummy0 /32 advertised via OSPF). Its router-id is the edge's existing
+  `ospf_router_id_peer`, so `ipt_route_groups` keep their meaning: egress
+  `<edge>` resolves to `gw = edges[<edge>].ospf_router_id_peer`, `border` to the
+  hub border-router router-id. Output `egress_deployments` names the Deployment
+  behind each role.
+- **Workloads are pinned to nodes** (`net.garuda-tunnel/node` →
+  `nodeSelector kubernetes.io/hostname`): ipt-server, Firezone,
+  wg-hub-ros (when RouterOS is enabled), the hub
+  border-router and the Firezone database (CNPG `spec.affinity.nodeSelector`,
+  its volume is the hub's `local-path-retain` directory) to `hub_node`; each
+  edge border-router to its own node. cert-manager (controller, webhook,
+  cainjector, startupapicheck) is likewise pinned to `hub_node` through
+  `cert_manager.node_selector`: the ACME API and the RFC 2136 update are
+  reached from the hub's address, which is the one the upstream allows (an
+  ISP that admits ACME and DNS updates from the hub's source address only
+  refuses them from an edge; on the stand the issuer then stays
+  `ErrRegisterACMEAccount` and the Gateway gets no certificate). Everything
+  else floats.
+- **Kube-OVN** replaces flannel on the hub (`garuda_k8s.kube_ovn`), and
+  `mtu_policy.site_mtu` becomes `pod_mtu`. `backbone_subnet` and `border_subnet`
+  must lie outside the Kube-OVN pod/service CIDRs (`10.42.0.0/16`,
+  `10.43.0.0/16`).
+- **Host LANs** (`host_lans`): every owner pod now shares one cluster and
+  namespace, so the Tier 2 ConfigMap is per node (`frr-host-lan-<node>`) instead
+  of one shared `frr-host-lan`.
+- **Backbone OSPF timers** are hello **10 s** / dead **40 s** on every speaker,
+  including `wg-hub-ros` when RouterOS is enabled. A Tier 2
+  `backbone-timers.conf` shares the host-LAN ConfigMap where present; otherwise
+  the guest gets `frr-backbone-<guest>`. Per-node mode keeps its existing timers.
+
+Requirements and caveats:
+
+- **Edge failure can blackhole transit for up to 40 s** while OSPF waits for
+  the dead timer before withdrawing the edge's routes. This is the accepted
+  D11 trade-off: longer timers tolerate host-mesh rerouting without adjacency
+  churn.
+- **Edge key = k3s node name.** `edges` keys become `nodeSelector` label values
+  (`kubernetes.io/hostname=<key>`), so each key must be that node's k3s node
+  name (DNS-1123 label), at most **39 characters** so the Helm release name
+  `border-router-<key>` stays within Helm's 53-character limit.
+  `hub_node` is limited to 63 characters (the nodeSelector label value).
+- **Router (ipt-server) v2.0.3 or newer.** On one broadcast backbone
+  ipt-server and an edge border-router can be DROther↔DROther, which OSPF correctly keeps in
+  `2-Way` (only a DR/BDR forms a `Full` adjacency with every router). Before
+  v2.0.3 the router's next-hop monitor required a `Full` direct neighbor for a
+  router-id gateway, so out1 looked dead to ipt-server: the route group
+  selected out2 instead, and a pin on out1 installed a blackhole. v2.0.3 counts
+  a direct gateway in `2-Way/DROther` as alive (router MR !104). This mini-site
+  pins v2.0.3; the stand's `test_60_pinning.py`/`test_35_mss.py` cover both symptoms.
+- **Rebuild-only switch.** A k3s node cannot be switched between flannel and
+  Kube-OVN in place (the OVN database remembers node IPs). Enabling
+  `one_cluster` on an existing site is a cluster rebuild, not an apply; with
+  `one_cluster = null` the plan is unchanged (the `default_topology_unchanged`
+  test pins it).
 
 ## Operator prerequisites
 
 Firezone uses the CNPG `postgres` cluster in the hub workload namespace, on
 `local-path-retain`; it receives connection credentials from `postgres-app`.
-Node precondition: k3s-bootstrap `v0.3.2` or newer (`infra/` pins `v0.4.0`) — its
+Node precondition: infra.k3s `v1.0.0` (`infra/` chains its host and k3s playbooks
+through ansible-role `v1.0.1`), or legacy k3s-bootstrap `v0.3.2` or newer — the
 runc AppArmor attachment fix is required on Ubuntu kernels `7.0.0-41` and
 later, or the Postgres instance never becomes ready.
 The database lives only on the hub's `local-path-retain` volume; keep that volume on a

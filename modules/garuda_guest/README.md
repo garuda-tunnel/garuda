@@ -12,6 +12,7 @@ secondary-network attachment at pod admission based on these annotations.
 
 - `output.annotations` — pod-template annotations including:
   - `net.garuda-tunnel/*` intent fields (networks CSV, router-id, interfaces, etc.)
+  - `net.garuda-tunnel/node` — optional node pin (see [Node pin](#node-pin))
   - `net.garuda-tunnel/profile-rev` — sha256 rollout-trigger hash (changes on ANY
     intent change or garuda chart version bump; forces a rolling update)
   - `k8s.v1.cni.cncf.io/networks` — Multus NAD attachment string (workload NADs
@@ -41,6 +42,7 @@ secondary-network attachment at pod admission based on these annotations.
 | `frr_raw_configmap` | `string` | no | Tier 3: ConfigMap name holding the full frr.conf. |
 | `configmaps` | `map(map(string))` | no | Extra CMs: `{ cm-name = { filename = content } }`. Tier 3 raw MUST use filename `frr.conf`. |
 | `extra_annotations` | `map(string)` | no | Escape hatch: extra pod annotations. `net.garuda-tunnel/*` and `k8s.v1.cni.cncf.io/networks` keys forbidden. |
+| `node` | `string` | no | Pin the workload to one k3s node by name (`net.garuda-tunnel/node`). Node name usable as a label value (at most 63 characters) or `""` (no pin). Not part of the profile-rev hash; see [Node pin](#node-pin). |
 
 ## Outputs
 
@@ -85,6 +87,26 @@ different hash, which causes the workload Deployment to roll its pods (Kubernete
 rolls pods when pod-template annotations change). The hash field order is fixed —
 do not reorder the `intent_hash` keys in `main.tf`.
 
+`node` is deliberately **not** hashed: it is a scheduling decision for this one
+guest, and the annotation alone already changes its pod template. Hashing it
+would change the key set and roll the whole fleet for a per-guest pin.
+
+## Node pin
+
+`node` emits `net.garuda-tunnel/node = <k3s node name>`. The garuda chart's
+MutatingAdmissionPolicy `garuda-pin-node` reads it at pod CREATE and sets
+`nodeSelector kubernetes.io/hostname = <node>`, keeping any nodeSelector the pod
+already carries. Typical use: a workload that must run on the hub once one k3s
+cluster spans all nodes over the host mesh (Kube-OVN mode).
+
+- The pin only works where the garuda chart runs with `nodePinning.enabled`
+  (Kube-OVN mode, `kube_ovn != null` in `garuda_k8s`). Elsewhere the MAP is not
+  rendered and the annotation is inert: the scheduler ignores it.
+- CREATE only: setting or changing `node` rolls this guest's pods (the pod
+  template changes), it never rolls other guests.
+- The node name is a k3s node name, i.e. its `kubernetes.io/hostname` label,
+  which by default is the machine's lowercase hostname.
+
 ## Validation rules
 
 - `profile`: must be `ospf-router`, `transit-provider`, or `border`
@@ -97,3 +119,4 @@ do not reorder the `intent_hash` keys in `main.tf`.
 - `mtu_policy`: null, or the same rules as the component modules (`site_mtu` alone, or `effective_mtu` + `fixed_mss`)
 - `frr_mode`: `""` or `"raw"`; `raw` requires `frr_raw_configmap`; `raw` forbids `interfaces`/`redistribute`
 - `extra_annotations`: `net.garuda-tunnel/*` and `k8s.v1.cni.cncf.io/networks` keys forbidden
+- `node`: `""` or a k3s node name usable as a label value (lowercase letters, digits, `-`, `.`; starts and ends alphanumeric; at most 63 characters, the Kubernetes label-value limit, since the MAP turns it into `nodeSelector kubernetes.io/hostname=<node>`)

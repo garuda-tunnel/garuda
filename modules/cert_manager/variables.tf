@@ -103,3 +103,16 @@ variable "extra_args" {
   type        = list(string)
   default     = []
 }
+
+variable "node_selector" {
+  description = "Pin every cert-manager workload (controller, webhook, cainjector, startupapicheck) to nodes matching these labels (Helm nodeSelector keys). Set it so ACME/DNS traffic leaves from a predictable node address (the hub in one-cluster mode); empty (default) adds no key and the rendered values are unchanged."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    # An empty label value matches no node: every cert-manager pod would stay Pending.
+    condition     = alltrue([for k, v in var.node_selector : length(k) > 0 && length(v) > 0])
+    error_message = "node_selector keys and values must be non-empty label keys/values."
+  }
+}

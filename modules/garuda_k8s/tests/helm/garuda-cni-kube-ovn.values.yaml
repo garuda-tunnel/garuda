@@ -1,0 +1,13 @@
+# Kube-OVN mode of the garuda-cni chart: the exact values
+# modules/garuda_k8s/main.tf (helm_release.garuda_cni) passes when var.kube_ovn
+# is set (namespace as the module's default). garuda_k8s.tftest.hcl asserts
+# main.tf against this file, so the helm golden and the Terraform values
+# cannot drift apart.
+namespace: garuda
+installCni: true
+cniPaths:
+  confHostDir: /etc/cni/net.d
+  shimHostDir: /opt/cni/bin
+namespaceIsolation: true
+# Byte-exact 00-multus.conf captured from hardened Multus v4.2.4 on the stand.
+persistentConf: '{"binDir":"/var/lib/rancher/k3s/data/cni","capabilities":{"portMappings":true},"cniVersion":"0.3.1","logLevel":"verbose","name":"multus-cni-network","clusterNetwork":"/host/etc/cni/net.d/01-kube-ovn.conflist","namespaceIsolation":true,"type":"multus-shim"}'

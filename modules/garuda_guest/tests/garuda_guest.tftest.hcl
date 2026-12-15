@@ -285,3 +285,102 @@ run "emits_passive_interfaces_when_set" {
     error_message = "passive-interfaces annotation must be emitted when set"
   }
 }
+
+# --- node pin (net.garuda-tunnel/node -> MAP garuda-pin-node -> nodeSelector) ---
+
+run "node_annotation_pins_when_set" {
+  command = plan
+  variables {
+    node = "out1"
+  }
+  assert {
+    condition     = output.annotations["net.garuda-tunnel/node"] == "out1"
+    error_message = "node annotation must be emitted verbatim when set (MAP garuda-pin-node reads it)"
+  }
+}
+
+# Plan 2 Review Focus 4: a guest without `node` must render exactly what it
+# renders today, and the pin must not roll the fleet. Only the pod template
+# changes when the pin is set, never the profile-rev hash.
+run "node_absent_keeps_annotations_and_hash" {
+  command = plan
+  variables {
+    node = ""
+  }
+  assert {
+    condition     = !contains(keys(output.annotations), "net.garuda-tunnel/node")
+    error_message = "empty node must NOT emit an annotation key"
+  }
+  assert {
+    condition = output.annotations == {
+      "k8s.v1.cni.cncf.io/networks"   = "backbone@backbone,border@border"
+      "net.garuda-tunnel/networks"    = "backbone@backbone,border@border"
+      "net.garuda-tunnel/profile-rev" = "50ccfb1f4c5e1294acb2a387e22c9162f2b6f0b0b4aca2e6f271b304fc98c22a"
+      "net.garuda-tunnel/router-id"   = "10.130.30.22"
+    }
+    error_message = "empty node must render exactly the annotations rendered without the input (same profile-rev literal as profile_rev_baseline)"
+  }
+  assert {
+    condition     = output.annotations["net.garuda-tunnel/profile-rev"] == "50ccfb1f4c5e1294acb2a387e22c9162f2b6f0b0b4aca2e6f271b304fc98c22a"
+    error_message = "node must NOT be part of intent_hash: a set pin must keep the baseline profile-rev (else the whole fleet rolls)"
+  }
+}
+
+run "node_set_keeps_baseline_hash" {
+  command = plan
+  variables {
+    node = "out1"
+  }
+  assert {
+    condition     = output.annotations["net.garuda-tunnel/profile-rev"] == "50ccfb1f4c5e1294acb2a387e22c9162f2b6f0b0b4aca2e6f271b304fc98c22a"
+    error_message = "node must NOT be part of intent_hash: a set pin must keep the baseline profile-rev (else the whole fleet rolls)"
+  }
+}
+
+run "node_rejects_uppercase" {
+  command = plan
+  variables {
+    node = "Out1"
+  }
+  expect_failures = [var.node]
+}
+
+run "node_rejects_leading_dash" {
+  command = plan
+  variables {
+    node = "-out1"
+  }
+  expect_failures = [var.node]
+}
+
+# The value becomes the label value of nodeSelector kubernetes.io/hostname,
+# whose limit is 63 characters (not the 253 of a DNS subdomain).
+run "node_rejects_longer_than_63_chars" {
+  command = plan
+  variables {
+    node = "out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1"
+  }
+  expect_failures = [var.node]
+}
+
+run "node_accepts_63_chars" {
+  command = plan
+  variables {
+    node = "out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out"
+  }
+  assert {
+    condition     = output.annotations["net.garuda-tunnel/node"] == "out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out1.out"
+    error_message = "a 63-character node name (the label-value limit) must be accepted and emitted verbatim"
+  }
+}
+
+run "node_accepts_dotted_subdomain" {
+  command = plan
+  variables {
+    node = "out1.example.net"
+  }
+  assert {
+    condition     = output.annotations["net.garuda-tunnel/node"] == "out1.example.net"
+    error_message = "a DNS-1123 subdomain (dots allowed) must be accepted and emitted verbatim"
+  }
+}

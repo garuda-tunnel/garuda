@@ -331,7 +331,14 @@ spec:
 #     confDir=/var/lib/rancher/k3s/agent/etc/cni/net.d and
 #     binDir=/var/lib/rancher/k3s/data/cni.
 #   * Rancher hardened Multus v4.2.4 image pinned from rke2-multus v4.2.413.
-# Re-vendoring procedure: see templates/multus/NOTES.md.
+#   * Templated: versions.multus_image (both images), cniPaths.confHostDir and
+#     cniPaths.shimHostDir (hostPaths and the install-multus-binary target),
+#     the namespace isolation flag (daemon-config.json) and the
+#     persist-multus-conf init container's CONF from persistentConf.
+#     When shimHostDir differs from the k3s binDir, set the daemon's CNI_PATH
+#     too: thick Multus ignores the shim request's CNI_PATH. Its value must
+#     equal the cnibin container mount path (/opt/cni/bin in Kube-OVN mode).
+# Re-vendoring procedure: see ../vendored-cni-NOTES.md.
 #
 # Note:
 #   This deployment file is designed for 'quickstart' of multus, easy installation to test it,

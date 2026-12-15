@@ -48,6 +48,9 @@ locals {
     var.frr_mode == "" ? {} : { "net.garuda-tunnel/frr-mode" = var.frr_mode },
     var.frr_extra_configmap == "" ? {} : { "net.garuda-tunnel/frr-extra-configmap" = var.frr_extra_configmap },
     var.frr_raw_configmap == "" ? {} : { "net.garuda-tunnel/frr-raw-configmap" = var.frr_raw_configmap },
+    # Deliberately NOT in intent_hash (plan 2 Review Focus 4): a pin changes only
+    # this pod's template; hashing it would roll the whole fleet.
+    var.node == "" ? {} : { "net.garuda-tunnel/node" = var.node },
   )
 
   # Pre-composed Multus annotation lives in the same map; vanilla guest sets it in podAnnotations.

@@ -1,0 +1,80 @@
+{{- if eq .Values.backboneMode "kube-ovn" }}
+# ValidatingAdmissionPolicy: garuda-backbone-port-security
+# API: admissionregistration.k8s.io/v1 (GA since k8s v1.30)
+# Kube-OVN mode only (one-cluster topology): forbids port_security on any
+# Kube-OVN attachment of a pod in this namespace (spec A4).
+#
+# Why: with port_security, OVN drops every packet whose source MAC/IP is not
+# the pod's own allocated address. Backbone carries OSPF and transit with
+# foreign (router-id /32, client) source addresses, so enabling it silently
+# breaks the mesh. The attachment-level key is
+# <provider>.kubernetes.io/port_security, provider = <nad>.<ns>.ovn
+# (kube-ovn v1.17.3 pkg/util/const.go PortSecurityAnnotationTemplate), i.e.
+# backbone.<ns>.ovn.kubernetes.io/port_security here; the VAP matches any
+# provider so the border attachment cannot be locked the same way by mistake.
+#
+# Guards (same as garuda-validate-intent, smoke 2 finding E1): matchConditions
+# has(object.metadata.annotations) — without it, failurePolicy Fail denies
+# every bare pod in the namespace.
+#
+# Kube-OVN's own writes: the controller patches *.ovn.kubernetes.io/*
+# annotations onto the pod after admission (allocated, ip_address, mac_address,
+# ...). Only the value "true" of a key ending .ovn.kubernetes.io/port_security
+# is denied, so those writes are admitted (plan 2 Review Focus 2). CREATE and
+# UPDATE: UPDATE catches an out-of-band kubectl annotate on a running pod.
+#
+# Two key shapes, both from kube-ovn v1.17.3 pkg/controller/pod.go:
+#   <provider>.kubernetes.io/port_security                  provider = <nad>.<ns>.ovn
+#   <provider>.<interface>.kubernetes.io/port_security       one NAD attached twice
+# The second (interface-qualified) form is matched by a regex as well: with
+# only the endsWith() form it slipped through and locked the same attachment.
+# The plain key ovn.kubernetes.io/port_security belongs to the PRIMARY NIC
+# (provider "ovn") and is deliberately not matched: the regex requires a
+# non-empty prefix before ".ovn".
+# CEL invariants: no `#`, no .?['key'] indexing (k3s v1.36.1).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: garuda-backbone-port-security
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-annotations
+      expression: >
+        has(object.metadata.annotations)
+  validations:
+    - expression: >
+        !object.metadata.annotations.exists(k,
+          k.endsWith('.ovn.kubernetes.io/port_security') &&
+          object.metadata.annotations[k] == 'true') &&
+        !object.metadata.annotations.exists(k,
+          k.matches('^[^/]+[.]ovn([.][^./]+)?[.]kubernetes[.]io/port_security$') &&
+          object.metadata.annotations[k] == 'true')
+      message: >
+        port_security on a garuda attachment drops transit with foreign addresses (spec A4).
+---
+# ValidatingAdmissionPolicyBinding: garuda-backbone-port-security-binding
+# Scoped to this namespace only (the VAP object itself is cluster-scoped).
+# validationActions: [Deny] — hard rejection at admission.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: garuda-backbone-port-security-binding
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  policyName: garuda-backbone-port-security
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Values.namespace | quote }}
+{{- end -}}

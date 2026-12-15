@@ -1,0 +1,1309 @@
+---
+# Source: garuda/templates/pod-reaper-rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: g-garuda-pod-reaper
+  namespace: garuda
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: pod-reaper
+
+---
+# Source: garuda/templates/configmap-network-meta.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garuda-network-meta
+  namespace: "garuda"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+data:
+  backbone_subnet: "192.0.2.0/26"
+  border_subnet: "10.43.0.0/24"
+  chart_version: "NORMALIZED"
+
+---
+# Source: garuda/templates/profile-cm-border.yaml
+# Profile: border
+# Role: border-router (spec §6.3)
+# Key invariants: transit_role=none; sysctl variant B (no src_valid_mark);
+# border-router is never a transit consumer; egress-setup init stays in guest chart.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garuda-profile-border
+  namespace: "garuda"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    net.garuda-tunnel/kind: NetworkProfile
+data:
+  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.6"
+  transit_role: "none"
+  default_originate: "false"
+  # Sysctl variant B: ip_forward + rp_filter only (no src_valid_mark — spec §6.2 finding #3).
+  sysctl_set: "ip_forward,rp_filter"
+  daemons: |
+    zebra=yes
+    ospfd=yes
+    bgpd=no
+    ospf6d=no
+    ripd=no
+    ripngd=no
+    isisd=no
+    pimd=no
+    nhrpd=no
+  # FRR template for border: backbone is OSPF-active (hello/dead/mtu-ignore); dummy0 is
+  # OSPF-passive (area + `ip ospf passive` ONLY — no timers, no mtu-ignore). This matches
+  # prod ground truth exactly (docs/artifacts/2026-06-25-vxxlcx-prod-frr-ground-truth.md
+  # §2.6): dummy0 is advertised for router-id /32 materialisation but sends no hellos.
+  # Interface names are hardcoded for border role (backbone@backbone confirmed in
+  # border-router-internal/_helpers.tpl:18-20; dummy0 for router-id /32 materialisation).
+  # NOTE: dummy0 passive is expressed in the interface stanza (`ip ospf passive`), matching
+  # prod, rather than `passive-interface dummy0` in `router ospf` (FRR-equivalent, D5).
+  frr.conf.tmpl: |
+    frr defaults traditional
+    log file /tmp/frr.log
+    zebra nexthop proto only
+    !
+    interface backbone
+      ip ospf area 0.0.0.0
+      ip ospf hello-interval 5
+      ip ospf dead-interval 15
+      ip ospf mtu-ignore
+    !
+    interface dummy0
+      ip ospf area 0.0.0.0
+      ip ospf passive
+    !
+    router ospf
+      ospf router-id ${ROUTER_ID}
+      ${REDISTRIBUTE_BLOCK}
+      ${DEFAULT_ORIGINATE_BLOCK}
+    !
+
+---
+# Source: garuda/templates/profile-cm-ospf-router.yaml
+# Profile: ospf-router
+# Roles: wireguard (hub-wg per-edge, hub-ros), firezone
+# Spec §6.3: transit_role=none; sysctl variant A (with src_valid_mark).
+# Differentiation between hub-wg, edge-wg, hub-ros is done via annotations
+# (default-originate, redistribute, nic-attach, transit-interfaces) — NOT profile variants.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garuda-profile-ospf-router
+  namespace: "garuda"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    net.garuda-tunnel/kind: NetworkProfile
+data:
+  # Sidecar image — bumped by frr-sidecar-internal release-please pipeline (PR #10 → 0.3.0).
+  # Override per-stand with .Values.frr_sidecar_image; override per-pod with
+  # net.garuda-tunnel/sidecar-image annotation (Tier 1 escape hatch, spec §15).
+  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.6"
+  # Profile metadata
+  transit_role: "none"
+  default_originate: "false"
+  # Sysctl variant A: includes src_valid_mark (required by WireGuard and Firezone — spec §6.2, finding #3).
+  # MAP injects: net.ipv4.ip_forward=1, net.ipv4.conf.all.rp_filter=2 (pod-level, via JSONPatch).
+  # src_valid_mark=1 stays in guest chart securityContext (wireguard deployment.yaml:37-44).
+  sysctl_set: "ip_forward,rp_filter,src_valid_mark"
+  # FRR daemon enablement (baked-in constants per spec §6.2: zebra+ospfd only).
+  daemons: |
+    zebra=yes
+    ospfd=yes
+    bgpd=no
+    ospf6d=no
+    ripd=no
+    ripngd=no
+    isisd=no
+    pimd=no
+    nhrpd=no
+  # FRR config template — rendered by frr-sidecar entrypoint (render_frr.py) at container startup.
+  # Placeholders: ${ROUTER_ID}, ${OSPF_INTERFACES_BLOCK}, ${REDISTRIBUTE_BLOCK}, ${DEFAULT_ORIGINATE_BLOCK}.
+  # Baked-in constants (spec §6.2): area 0.0.0.0, hello=5/dead=15, ip ospf mtu-ignore,
+  # zebra nexthop proto only, frr defaults traditional.
+  # NOTE: ${OSPF_INTERFACES_BLOCK} renders top-level `interface X` stanzas and MUST appear
+  # at the global scope, NOT inside `router ospf`. The `router ospf` block only contains
+  # ospf router-scoped directives: router-id, redistribute, default-information originate.
+  frr.conf.tmpl: |
+    frr defaults traditional
+    log file /tmp/frr.log
+    zebra nexthop proto only
+    !
+    ${OSPF_INTERFACES_BLOCK}
+    router ospf
+      ospf router-id ${ROUTER_ID}
+      ${REDISTRIBUTE_BLOCK}
+      ${DEFAULT_ORIGINATE_BLOCK}
+    !
+
+---
+# Source: garuda/templates/profile-cm-transit-provider.yaml
+# Profile: transit-provider
+# Role: ipt-server (OSPF transit provider; PBR kernel table 201 — spec §6.3)
+# Key invariants: transit_role=provider; default_originate=true; sysctl variant B (no src_valid_mark).
+# MUST NOT carry transit-interfaces annotation (XOR invariant — VAP Rule 2, spec §4.2).
+# redistribute=kernel is EXCLUDED from this profile (invariant — prevents tag break — spec §6.3).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garuda-profile-transit-provider
+  namespace: "garuda"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    net.garuda-tunnel/kind: NetworkProfile
+data:
+  sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.6"
+  transit_role: "provider"
+  default_originate: "true"
+  # Sysctl variant B: ip_forward + rp_filter only (no src_valid_mark — spec §6.2 finding #3).
+  sysctl_set: "ip_forward,rp_filter"
+  daemons: |
+    zebra=yes
+    ospfd=yes
+    bgpd=no
+    ospf6d=no
+    ripd=no
+    ripngd=no
+    isisd=no
+    pimd=no
+    nhrpd=no
+  # FRR template for transit-provider: default-originate always on; no redistribute kernel
+  # (tag-break prevention per spec §6.3 and finding #4).
+  # The TRANSIT_ORIGINATE route-map stamps tag 201 (PBR selector), metric 100, type-2
+  # onto the originated default route. The `default-information originate ... route-map
+  # TRANSIT_ORIGINATE` directive references it. This MUST match prod ground truth
+  # (docs/artifacts/2026-06-25-vxxlcx-prod-frr-ground-truth.md §2.4 / Q3, gap D4) —
+  # without `set tag 201` the ipt-server PBR rules that match tag 201 never fire.
+  # NOTE: ${OSPF_INTERFACES_BLOCK} renders top-level `interface X` stanzas and MUST appear
+  # at the global scope, NOT inside `router ospf`.
+  frr.conf.tmpl: |
+    frr defaults traditional
+    log file /tmp/frr.log
+    zebra nexthop proto only
+    !
+    route-map TRANSIT_ORIGINATE permit 10
+      set tag 201
+      set metric 100
+      set metric-type type-2
+    !
+    ${OSPF_INTERFACES_BLOCK}
+    router ospf
+      ospf router-id ${ROUTER_ID}
+      default-information originate always metric 100 metric-type 2 route-map TRANSIT_ORIGINATE
+      ${REDISTRIBUTE_BLOCK}
+    !
+
+---
+# Source: garuda/templates/pod-reaper-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: g-garuda-pod-reaper
+  namespace: garuda
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: pod-reaper
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+
+---
+# Source: garuda/templates/pod-reaper-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: g-garuda-pod-reaper
+  namespace: garuda
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: pod-reaper
+subjects:
+  - kind: ServiceAccount
+    name: g-garuda-pod-reaper
+    namespace: garuda
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: g-garuda-pod-reaper
+
+---
+# Source: garuda/templates/pod-reaper-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: g-garuda-pod-reaper
+  namespace: garuda
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: pod-reaper
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pod-reaper
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pod-reaper
+    spec:
+      serviceAccountName: g-garuda-pod-reaper
+      containers:
+        - name: pod-reaper
+          image: "target/pod-reaper:2.14.0@sha256:b8f908a99d9c503220f195d7f706e8ee0b012954ea10d263d6c219b042d196ec"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: NAMESPACE
+              value: "garuda"
+            - name: MAX_UNREADY
+              value: "120s"
+            # Rules are ANDed: a pod is reaped only if it is unready AND a
+            # container has one of these statuses (init containers included).
+            - name: CONTAINER_STATUSES
+              value: "CrashLoopBackOff,Error,StartError,CreateContainerError"
+            - name: EVICT
+              value: "true"
+            - name: GRACE_PERIOD
+              value: "30s"
+            - name: SCHEDULE
+              value: "@every 30s"
+            - name: REQUIRE_LABEL_KEY
+              value: "app.kubernetes.io/part-of"
+            - name: REQUIRE_LABEL_VALUES
+              value: "garuda"
+            - name: EXCLUDE_LABEL_KEY
+              value: "app.kubernetes.io/name"
+            - name: EXCLUDE_LABEL_VALUES
+              value: "pod-reaper"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+
+---
+# Source: garuda/templates/map-inject-fabric.yaml
+# MutatingAdmissionPolicy: garuda-inject-fabric
+# API: admissionregistration.k8s.io/v1 (GA, k3s v1.36.1+k3s1 — spec §3.2)
+# Empirical evidence: smoke 1 (Q1-Q6 PASS), smoke 2 (E1-E7 resolved)
+# docs/artifacts/2026-06-21-vpn-test2-map-smoke.md
+# docs/artifacts/2026-06-21-vpn-test2-map-smoke2-structural.md
+#
+# INVARIANTS (DO NOT RELAX):
+#   - reinvocationPolicy: Never (E3+E4: JSONPatch add on atomic lists duplicates under IfNeeded)
+#   - All CEL on metadata.annotations/labels uses has() or .? guards (E1: unguarded crashes bare pods)
+#   - SSA-only lists for initContainers, volumes (E2: concat duplicates on IfNeeded)
+#   - JSONPatch op:add on /- for atomic fields: sysctls, downwardAPI.items (E3/E6)
+#   - ApplyConfiguration for metadata.annotations (E5: auto-creates parent map; JSONPatch on absent parent fails)
+#   - MAP does NOT touch k8s.v1.cni.cncf.io/networks (composed by garuda_guest in Terraform)
+#   - MAP does NOT write net.garuda-tunnel/profile-rev (Terraform/garuda_guest key — spec §4.5)
+#   - CEL expressions must NOT contain # comments (CEL has no comment syntax)
+#   - CEL optional indexing .?['key'] is NOT supported on k3s v1.36.1; use 'key' in map ? map['key'] : default
+#   - capabilities.add in initContainers is +listType=atomic; ApplyConfiguration blocked for this field;
+#     capabilities are injected via JSONPatch after the initContainer ApplyConfiguration (Phase 3 finding)
+#     Full FRR-required set (8 caps): NET_ADMIN+NET_RAW+SYS_ADMIN (fabric baseline);
+#     SETUID+SETGID (FRR privilege-drop to frr user); DAC_OVERRIDE (watchfrr pid write as root);
+#     NET_BIND_SERVICE (mgmtd/ospfd bind <1024 ports); CHOWN (state dir ownership).
+#   - sysctls JSONPatch path requires /spec/securityContext and /spec/securityContext/sysctls to exist;
+#     sysctls injection is idempotent: each sysctl is only added if not already present in the pod spec.
+#     pods MUST declare spec.securityContext.sysctls (can be [] or a pre-populated list) for the
+#     array-init guard to work correctly.
+#   - The policy matches CREATE and UPDATE, so it also sees already-mutated pods (controllers
+#     merge-patch the main pods resource). Every mutation must be idempotent on UPDATE:
+#     ApplyConfiguration merges lists by name key, JSONPatch `add` on an existing member replaces
+#     it with the same value, and every `add .../-` append to an atomic list is guarded by exists().
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: garuda-inject-fabric
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-garuda-profile
+      expression: >
+        has(object.metadata.labels) && 'net.garuda-tunnel/profile' in object.metadata.labels
+  variables:
+    - name: profileName
+      expression: >
+        object.metadata.?labels['net.garuda-tunnel/profile'].orValue("")
+    - name: annots
+      expression: >
+        object.metadata.?annotations.orValue({})
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: |
+          Object{
+            metadata: Object.metadata{
+              annotations: {
+                "net.garuda-tunnel/profile-observed-rev": params.metadata.resourceVersion
+              }
+            }
+          }
+
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: |
+          Object{
+            spec: Object.spec{
+              initContainers: [
+                Object.spec.initContainers{
+                  name: "frr-sidecar",
+                  restartPolicy: "Always",
+                  image: ('net.garuda-tunnel/sidecar-image' in variables.annots) ? variables.annots['net.garuda-tunnel/sidecar-image'] : params.data['sidecar_image'],
+                  env: [
+                    Object.spec.initContainers.env{
+                      name: "PROFILE",
+                      value: variables.profileName
+                    },
+                    Object.spec.initContainers.env{
+                      name: "ROUTER_ID",
+                      value: ('net.garuda-tunnel/router-id' in variables.annots) ? variables.annots['net.garuda-tunnel/router-id'] : ""
+                    },
+                    Object.spec.initContainers.env{
+                      name: "OSPF_INTERFACES",
+                      value: ('net.garuda-tunnel/interfaces' in variables.annots) ? variables.annots['net.garuda-tunnel/interfaces'] : ""
+                    },
+                    Object.spec.initContainers.env{
+                      name: "OSPF_PASSIVE_INTERFACES",
+                      value: ('net.garuda-tunnel/passive-interfaces' in variables.annots) ? variables.annots['net.garuda-tunnel/passive-interfaces'] : ""
+                    },
+                    Object.spec.initContainers.env{
+                      name: "PBR_TRANSIT_TAG",
+                      value: ('net.garuda-tunnel/transit-interfaces' in variables.annots) ? "201" : ""
+                    },
+                    Object.spec.initContainers.env{
+                      name: "PBR_TRANSIT_INTERFACES",
+                      value: ('net.garuda-tunnel/transit-interfaces' in variables.annots) ? variables.annots['net.garuda-tunnel/transit-interfaces'] : ""
+                    }
+                  ],
+                  volumeMounts: [
+                    Object.spec.initContainers.volumeMounts{
+                      name: "garuda-profile",
+                      mountPath: "/etc/garuda/profile",
+                      readOnly: true
+                    },
+                    Object.spec.initContainers.volumeMounts{
+                      name: "garuda-intent",
+                      mountPath: "/etc/garuda/intent",
+                      readOnly: true
+                    }
+                  ] + (
+                    ('net.garuda-tunnel/frr-extra-configmap' in variables.annots) ?
+                    [Object.spec.initContainers.volumeMounts{
+                      name: "garuda-extra",
+                      mountPath: "/etc/garuda/extra",
+                      readOnly: true
+                    }] : []
+                  ) + (
+                    ('net.garuda-tunnel/frr-raw-configmap' in variables.annots) ?
+                    [Object.spec.initContainers.volumeMounts{
+                      name: "garuda-raw",
+                      mountPath: "/etc/garuda/raw",
+                      readOnly: true
+                    }] : []
+                  ),
+                  readinessProbe: Object.spec.initContainers.readinessProbe{
+                    httpGet: Object.spec.initContainers.readinessProbe.httpGet{
+                      path: "/readyz",
+                      port: 9179
+                    },
+                    initialDelaySeconds: 5,
+                    periodSeconds: 10
+                  }
+                }
+              ]
+            }
+          }
+
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: |
+          Object{
+            spec: Object.spec{
+              volumes: [
+                Object.spec.volumes{
+                  name: "garuda-profile",
+                  configMap: Object.spec.volumes.configMap{
+                    name: params.metadata.name
+                  }
+                }
+              ] + (
+                ('net.garuda-tunnel/frr-extra-configmap' in variables.annots) ?
+                [Object.spec.volumes{
+                  name: "garuda-extra",
+                  configMap: Object.spec.volumes.configMap{
+                    name: variables.annots['net.garuda-tunnel/frr-extra-configmap']
+                  }
+                }] : []
+              ) + (
+                ('net.garuda-tunnel/frr-raw-configmap' in variables.annots) ?
+                [Object.spec.volumes{
+                  name: "garuda-raw",
+                  configMap: Object.spec.volumes.configMap{
+                    name: variables.annots['net.garuda-tunnel/frr-raw-configmap']
+                  }
+                }] : []
+              )
+            }
+          }
+
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: |
+          (
+            !has(object.spec.initContainers) ? [] :
+            [0, 1, 2, 3].filter(idx,
+              idx < object.spec.initContainers.size() &&
+              object.spec.initContainers[idx].name == "frr-sidecar"
+            ).map(idx, [
+              JSONPatch{op: "add",
+                        path: "/spec/initContainers/" + string(idx) + "/securityContext",
+                        value: {
+                          "capabilities": {
+                            "drop": ["ALL"],
+                            "add": ["NET_ADMIN", "NET_RAW", "SYS_ADMIN",
+                                    "NET_BIND_SERVICE", "SETUID", "SETGID",
+                                    "CHOWN", "DAC_OVERRIDE"]
+                          }
+                        }}
+            ]).flatten()
+          ) + (has(object.spec.securityContext) && has(object.spec.securityContext.sysctls) ?
+            [] :
+            (has(object.spec.securityContext) ?
+              [JSONPatch{op: "add", path: "/spec/securityContext/sysctls", value: []}] :
+              [
+                JSONPatch{op: "add", path: "/spec/securityContext", value: {}},
+                JSONPatch{op: "add", path: "/spec/securityContext/sysctls", value: []}
+              ]
+            )
+          ) + (
+            (has(object.spec.securityContext) && has(object.spec.securityContext.sysctls) &&
+             object.spec.securityContext.sysctls.exists(s, s.name == "net.ipv4.ip_forward")) ?
+            [] :
+            [JSONPatch{op: "add", path: "/spec/securityContext/sysctls/-",
+                      value: Object.spec.securityContext.sysctls{
+                        name: "net.ipv4.ip_forward", value: "1"}}]
+          ) + (
+            (has(object.spec.securityContext) && has(object.spec.securityContext.sysctls) &&
+             object.spec.securityContext.sysctls.exists(s, s.name == "net.ipv4.conf.all.rp_filter")) ?
+            [] :
+            [JSONPatch{op: "add", path: "/spec/securityContext/sysctls/-",
+                      value: Object.spec.securityContext.sysctls{
+                        name: "net.ipv4.conf.all.rp_filter", value: "2"}}]
+          ) + (
+            (has(object.spec.volumes) &&
+             object.spec.volumes.exists(v, v.name == "garuda-intent")) ?
+            [] :
+            [JSONPatch{op: "add", path: "/spec/volumes/-",
+                      value: Object.spec.volumes{
+                        name: "garuda-intent",
+                        downwardAPI: Object.spec.volumes.downwardAPI{
+                          items: [
+                            Object.spec.volumes.downwardAPI.items{
+                              path: "annotations",
+                              fieldRef: Object.spec.volumes.downwardAPI.items.fieldRef{
+                                fieldPath: "metadata.annotations"
+                              }
+                            }
+                          ]
+                        }
+                      }}]
+          )
+
+---
+# Source: garuda/templates/map-pin-node.yaml
+# MutatingAdmissionPolicy: garuda-pin-node
+# API: admissionregistration.k8s.io/v1 (GA, k3s v1.36.1+k3s1)
+# Kube-OVN mode only: with one cluster over the host mesh a workload may have
+# to run on a specific node (e.g. the hub). garuda_guest sets the annotation
+# net.garuda-tunnel/node=<k3s node name>; this MAP turns it into a
+# nodeSelector kubernetes.io/hostname=<node> at admission. The annotation is
+# NOT part of the intent hash (plan 2 Review Focus 4: adding a key would roll
+# the whole fleet).
+#
+# CREATE only (plan 2 Review Focus 3): spec.nodeSelector cannot change after
+# the pod is created, so a new or changed pin takes effect only on new pods
+# (the annotation changes the pod template, which replaces them). It is kept
+# apart from the fabric MAP because it is optional and independent of the
+# profile; garuda-validate-intent still requires the profile label on any pod
+# that carries net.garuda-tunnel/* annotations.
+#
+# JSONPatch, not ApplyConfiguration: PodSpec.nodeSelector is +mapType=atomic
+# and "apply configurations may not modify atomic structs, maps or arrays"
+# (k8s MAP docs) — same ruling as the kube-ovn-controller pin in
+# modules/garuda_k8s/main.tf. The leaf-key `add` keeps any nodeSelector the
+# pod already carries; the other branch creates the map. The slash in the key
+# is JSON-pointer-escaped as ~1. Verified with the k8s v0.36.1 admission CEL
+# compiler: compiles under HasPatchTypes and yields both patches.
+#
+# CEL invariants: has() guard on annotations (E1), no `#`, no .?['key'] (k3s v1.36.1).
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: garuda-pin-node
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-node-pin
+      expression: >
+        has(object.metadata.annotations) && 'net.garuda-tunnel/node' in object.metadata.annotations
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >
+          has(object.spec.nodeSelector) ?
+          [JSONPatch{op: "add", path: "/spec/nodeSelector/kubernetes.io~1hostname", value: object.metadata.annotations['net.garuda-tunnel/node']}] :
+          [JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"kubernetes.io/hostname": object.metadata.annotations['net.garuda-tunnel/node']}}]
+
+---
+# Source: garuda/templates/map-inject-fabric.yaml
+# MAPBinding: ospf-router profile
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: garuda-inject-fabric-ospf-router
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-inject-fabric
+  paramRef:
+    name: garuda-profile-ospf-router
+    namespace: "garuda"
+    parameterNotFoundAction: Deny
+  matchResources:
+    objectSelector:
+      matchExpressions:
+        - key: net.garuda-tunnel/profile
+          operator: In
+          values: ["ospf-router"]
+
+---
+# Source: garuda/templates/map-inject-fabric.yaml
+# MAPBinding: transit-provider profile
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: garuda-inject-fabric-transit-provider
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-inject-fabric
+  paramRef:
+    name: garuda-profile-transit-provider
+    namespace: "garuda"
+    parameterNotFoundAction: Deny
+  matchResources:
+    objectSelector:
+      matchExpressions:
+        - key: net.garuda-tunnel/profile
+          operator: In
+          values: ["transit-provider"]
+
+---
+# Source: garuda/templates/map-inject-fabric.yaml
+# MAPBinding: border profile
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: garuda-inject-fabric-border
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-inject-fabric
+  paramRef:
+    name: garuda-profile-border
+    namespace: "garuda"
+    parameterNotFoundAction: Deny
+  matchResources:
+    objectSelector:
+      matchExpressions:
+        - key: net.garuda-tunnel/profile
+          operator: In
+          values: ["border"]
+
+---
+# Source: garuda/templates/map-pin-node.yaml
+# MutatingAdmissionPolicyBinding: garuda-pin-node-binding
+# No paramRef: the node name comes from the pod annotation, not a ConfigMap.
+# Scoped to this namespace only (the MAP object itself is cluster-scoped).
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: garuda-pin-node-binding
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-pin-node
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: "garuda"
+---
+# Source: garuda/templates/nad-backbone.yaml
+# Kube-OVN mode (one-cluster topology, spec 5.3): the backbone is a Kube-OVN
+# attachment. The Subnet with the same provider lives in backbone-kube-ovn.yaml
+# (isolated Vpc, no `private`: its ACL would drop foreign-source transit and
+# OSPF hellos to 224.0.0.5, spec D12). IPAM is Kube-OVN's: the controller
+# allocates each pod's backbone address dynamically from the Subnet's
+# backboneSubnet (garuda_guest emits no ip_address annotation). The NAD keeps
+# its name `backbone`: the MAP and garuda_guest reference it by name.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: backbone
+  namespace: "garuda"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  config: |
+    {
+      "cniVersion": "0.3.1",
+      "type": "kube-ovn",
+      "server_socket": "/run/openvswitch/kube-ovn-daemon.sock",
+      "provider": "backbone.garuda.ovn"
+    }
+
+---
+# Source: garuda/templates/nad-border.yaml
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: border
+  namespace: "garuda"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  # The `border` interface is the public-egress stepping stone for
+  # workloads that need to reach the internet (wg-pt, wg-de on the
+  # hub; wg-de, wg-pt on each edge under phase 2). The Compose hub
+  # stack achieves this with a docker bridge named `border` plus a
+  # host-side iptables MASQUERADE rule on eth0. The k3s edge variant
+  # asks the CNI `bridge` plugin to do both jobs itself by setting:
+  #
+  #   * isGateway=true — the host side of the bridge gets an IP from
+  #     borderSubnet (the .1 anchor by convention), so pods can use
+  #     that address as their next-hop default if needed.
+  #   * ipMasq=true — the bridge plugin installs an iptables MASQUERADE
+  #     rule against borderSubnet so that traffic leaving the pod via
+  #     `border` is SNAT'd onto the edge VM's primary NIC and routes
+  #     out to the internet.
+  #
+  # Without these two flags the bridge is a dead-end L2 segment and
+  # client traffic delivered to the edge wg pod through the WG tunnel
+  # gets masqueraded back into a routing loop / dropped.
+  #
+  # `backbone` deliberately stays isGateway=false, ipMasq=false:
+  # backbone carries internal mesh traffic only, source IPs must be
+  # preserved end-to-end for identity-aware features like the pinning
+  # portal (see modules/garuda_k8s/charts/garuda/templates/nad-backbone.yaml).
+  #
+  # mtu (optional, borderMtu): cap the bridge at the site tunnel MTU. Border
+  # carries more than tunnel transit - host-LAN traffic and, on the hub,
+  # border-router forwarding from backbone cross it too; TCP is covered by the
+  # MSS clamps on the path, non-TCP above the MTU relies on PMTUD. With the
+  # default 1500 bridge, oversized inbound internet packets (e.g. 1480-byte
+  # QUIC with DF) are forwarded into pods whose tunnel egress is narrower, and
+  # the pod's frag-needed reply leaves via the pod default route and is dropped
+  # by the host as a martian - a PMTU black hole. At the tunnel MTU the host
+  # itself generates the frag-needed on forwarding.
+  config: |
+    {
+      "cniVersion": "0.4.0",
+      "name": "border",
+      "type": "bridge",
+      "bridge": "border",
+      "mtu": 1330,
+      "isGateway": true,
+      "ipMasq": true,
+      "ipam": {
+        "type": "host-local",
+        "dataDir": "/var/run/cni/border",
+        "ranges": [[{
+          "subnet": "10.43.0.0/24",
+          "rangeStart": "10.43.0.2",
+          "gateway": "10.43.0.1"
+        }]]
+      }
+    }
+
+---
+# Source: garuda/templates/backbone-kube-ovn.yaml
+apiVersion: kubeovn.io/v1
+kind: Subnet
+metadata:
+  name: "garuda-backbone"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  protocol: IPv4
+  cidrBlock: "192.0.2.0/26"
+  gateway: "192.0.2.1"
+  vpc: "garuda-backbone-vpc"
+  provider: "backbone.garuda.ovn"
+  natOutgoing: false
+---
+# Source: garuda/templates/vap-backbone-port-security.yaml
+# ValidatingAdmissionPolicy: garuda-backbone-port-security
+# API: admissionregistration.k8s.io/v1 (GA since k8s v1.30)
+# Kube-OVN mode only (one-cluster topology): forbids port_security on any
+# Kube-OVN attachment of a pod in this namespace (spec A4).
+#
+# Why: with port_security, OVN drops every packet whose source MAC/IP is not
+# the pod's own allocated address. Backbone carries OSPF and transit with
+# foreign (router-id /32, client) source addresses, so enabling it silently
+# breaks the mesh. The attachment-level key is
+# <provider>.kubernetes.io/port_security, provider = <nad>.<ns>.ovn
+# (kube-ovn v1.17.3 pkg/util/const.go PortSecurityAnnotationTemplate), i.e.
+# backbone.<ns>.ovn.kubernetes.io/port_security here; the VAP matches any
+# provider so the border attachment cannot be locked the same way by mistake.
+#
+# Guards (same as garuda-validate-intent, smoke 2 finding E1): matchConditions
+# has(object.metadata.annotations) — without it, failurePolicy Fail denies
+# every bare pod in the namespace.
+#
+# Kube-OVN's own writes: the controller patches *.ovn.kubernetes.io/*
+# annotations onto the pod after admission (allocated, ip_address, mac_address,
+# ...). Only the value "true" of a key ending .ovn.kubernetes.io/port_security
+# is denied, so those writes are admitted (plan 2 Review Focus 2). CREATE and
+# UPDATE: UPDATE catches an out-of-band kubectl annotate on a running pod.
+#
+# Two key shapes, both from kube-ovn v1.17.3 pkg/controller/pod.go:
+#   <provider>.kubernetes.io/port_security                  provider = <nad>.<ns>.ovn
+#   <provider>.<interface>.kubernetes.io/port_security       one NAD attached twice
+# The second (interface-qualified) form is matched by a regex as well: with
+# only the endsWith() form it slipped through and locked the same attachment.
+# The plain key ovn.kubernetes.io/port_security belongs to the PRIMARY NIC
+# (provider "ovn") and is deliberately not matched: the regex requires a
+# non-empty prefix before ".ovn".
+# CEL invariants: no `#`, no .?['key'] indexing (k3s v1.36.1).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: garuda-backbone-port-security
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-annotations
+      expression: >
+        has(object.metadata.annotations)
+  validations:
+    - expression: >
+        !object.metadata.annotations.exists(k,
+          k.endsWith('.ovn.kubernetes.io/port_security') &&
+          object.metadata.annotations[k] == 'true') &&
+        !object.metadata.annotations.exists(k,
+          k.matches('^[^/]+[.]ovn([.][^./]+)?[.]kubernetes[.]io/port_security$') &&
+          object.metadata.annotations[k] == 'true')
+      message: >
+        port_security on a garuda attachment drops transit with foreign addresses (spec A4).
+
+---
+# Source: garuda/templates/vap-backbone-subnet-owner.yaml
+# ValidatingAdmissionPolicy: garuda-backbone-subnet-owner
+# API: admissionregistration.k8s.io/v1 (GA since k8s v1.30)
+# Kube-OVN mode only (one-cluster topology): only namespace <namespace> may
+# place a pod on the backbone Subnet <namespace>-backbone (spec D12 / E5).
+#
+# Why: the backbone Subnet lives in its own Vpc that lists <namespace> only,
+# but Kube-OVN honours a pod's ovn.kubernetes.io/logical_switch annotation with
+# a bare Subnet lookup (v1.17.3 pkg/controller/pod.go getPodDefaultSubnet,
+# getPodAttachmentNet) and never checks the Subnet's or Vpc's namespaces, so a
+# pod in ANY namespace with logical_switch: <namespace>-backbone gets a backbone
+# address (found live on the stand, plan 3 Task 8 Step 2). The same goes for
+# the namespace-level annotation: getPodDefaultSubnet iterates the Namespace's
+# ovn.kubernetes.io/logical_switch list for every pod that names no subnet.
+#
+# Key shapes (kube-ovn v1.17.3 pkg/util/const.go):
+#   ovn.kubernetes.io/logical_switch                       primary NIC
+#   <provider>.kubernetes.io/logical_switch                attachment NIC, provider = <nad>.<ns>.ovn
+#   <provider>.<interface>.kubernetes.io/logical_switch    one NAD attached twice
+# matched by one regex: an optional prefix without '/' (empty for the primary
+# NIC key), then ovn, an optional .<interface>, then kubernetes.io/logical_switch
+# (same shape as the port-security regex). Value: the Namespace annotation is a
+# comma-separated list of Subnet names (pkg/controller/namespace.go
+# handleAddNamespace joins with ','), the pod annotation is one name; split on
+# ',' and trim, so both are covered.
+#
+# Kube-OVN also reserves an IP/LSP from networks/default-network before Multus
+# namespaceIsolation rejects the sandbox. Deny explicit <namespace>/backbone
+# selectors in comma lists and JSON objects (key order/case does not matter).
+# CEL has no JSON decoder: foreign JSON selectors must use unescaped strings.
+# Only values containing both literal "<namespace>" and "backbone" tokens need
+# the fail-closed shape checks; unrelated NADs may use nested options/strings.
+# Short-form whitespace matches Go's unicode.IsSpace, as the NAD parser trims
+# each namespace/name/interface part with strings.TrimSpace. Unqualified names
+# resolve in the pod's own namespace and are not foreign backbone references.
+#
+# Objects: Pods in every namespace EXCEPT <namespace> and kube-system (the
+# platform never gates itself; fabric pods in <namespace> attach
+# the backbone by design), CREATE and UPDATE (UPDATE catches an out-of-band
+# kubectl annotate on a running pod). Namespaces other than <namespace>, CREATE
+# and UPDATE: kube-ovn-controller writes the annotation itself from the Subnets
+# bound to the namespace (spec.namespaces, namespaceSelectors, Vpc
+# defaultSubnet); <namespace>-backbone is bound to none of these, so a write
+# that names it is never the controller's and the deny only fires on a value
+# listing it.
+#
+# Not covered (RBAC, not namespace isolation): ovn.kubernetes.io/ip_pool naming
+# an IPPool CR whose spec.subnet is the backbone; creating such an IPPool needs
+# cluster-scoped kubeovn.io/ippools rights. ip_address / ip_pool with literal
+# addresses are confined to the already selected Subnet by Kube-OVN
+# (pkg/ipam/subnet.go staticAddressFamilyForIP, ErrOutOfRange).
+#
+# Guards (same as garuda-backbone-port-security): matchConditions
+# has(object.metadata.annotations) — without it, failurePolicy Fail denies
+# every object without annotations. Inside exists(k, ...) k is always a key of
+# the map, so object.metadata.annotations[k] is always defined (no CEL .?
+# indexing on k3s v1.36.1).
+# CEL invariants: no `#`, no .?['key'] indexing.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: garuda-backbone-subnet-owner
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: has-annotations
+      expression: >
+        has(object.metadata.annotations)
+  validations:
+    - expression: >
+        !object.metadata.annotations.exists(k,
+          k.matches('^[^/]*ovn([.][^./]+)?[.]kubernetes[.]io/logical_switch$') &&
+          'garuda-backbone' in object.metadata.annotations[k].split(',').map(s, s.trim()))
+      message: >
+        only namespace garuda may use the backbone subnet (spec D12)
+    - expression: >
+        !object.metadata.annotations.exists(k,
+          k in ['k8s.v1.cni.cncf.io/networks', 'v1.multus-cni.io/default-network'] &&
+          (object.metadata.annotations[k].trim().startsWith('[') ||
+           object.metadata.annotations[k].trim().startsWith('{') ?
+            object.metadata.annotations[k].contains('\\') ||
+            (object.metadata.annotations[k].contains('"garuda"') &&
+             object.metadata.annotations[k].contains('"backbone"') &&
+              (object.metadata.annotations[k].matches(r'\{[^{}]*\{') ||
+               object.metadata.annotations[k].findAll(r'"[^"]*"').exists(s,
+                 s.contains('{') || s.contains('}')) ||
+               object.metadata.annotations[k].findAll(r'\{[^{}]*\}').exists(n,
+                 n.matches(r'"(?i:namespace)"\s*:\s*"garuda"') &&
+                 n.matches(r'"(?i:name)"\s*:\s*"backbone"'))))
+          :
+            object.metadata.annotations[k].split(',').exists(n,
+              n.matches(r'^[\x09-\x0d\x85\p{Z}]*garuda[\x09-\x0d\x85\p{Z}]*/[\x09-\x0d\x85\p{Z}]*backbone[\x09-\x0d\x85\p{Z}]*(@[\x09-\x0d\x85\p{Z}]*[^,@/]*)?[\x09-\x0d\x85\p{Z}]*$'))))
+      message: >
+        only namespace garuda may select the backbone NAD; foreign JSON network selectors must use unescaped strings (spec D12)
+
+---
+# Source: garuda/templates/vap-validate-intent.yaml
+# ValidatingAdmissionPolicy: garuda-validate-intent
+# API: admissionregistration.k8s.io/v1 (GA since k8s v1.30)
+# Enforces: profile label presence, XOR invariants, schema checks.
+# Does NOT validate NAD names (allowlist dropped — spec §7.1).
+# No paramKind required (no allowlist ConfigMap param).
+#
+# CRITICAL guards (smoke 2 finding E1):
+# matchConditions check has(object.metadata.annotations) — without this guard,
+# VAP with failurePolicy: Fail DENIES ALL pods without annotations cluster-wide.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: garuda-validate-intent
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        # CREATE + UPDATE: UPDATE catches out-of-band kubectl edit/patch on annotations.
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-garuda-annotation
+      # Guard: has(object.metadata.annotations) prevents crash on bare pods.
+      # Smoke 2 finding E1: unguarded access with failurePolicy: Fail denies ALL bare pods cluster-wide.
+      # Only pods bearing at least one net.garuda-tunnel/ annotation are validated.
+      expression: >
+        has(object.metadata.annotations) &&
+        object.metadata.annotations.exists(k, k.startsWith('net.garuda-tunnel/'))
+  variables:
+    - name: profileName
+      # matchConditions guarantee has(object.metadata.annotations) but NOT has(object.metadata.labels).
+      # .? optional accessor is required here — labels may be absent on pods with only annotations.
+      expression: >
+        object.metadata.?labels['net.garuda-tunnel/profile'].orValue("")
+    - name: hasTransitInterfaces
+      # matchConditions guarantee has(object.metadata.annotations) so direct .?annotations.orValue({}) is safe.
+      expression: >
+        'net.garuda-tunnel/transit-interfaces' in object.metadata.?annotations.orValue({})
+  validations:
+    # Rule 1: profile LABEL is required when any net.garuda-tunnel/ annotation is present.
+    # Rationale: MAP matchConditions dispatch on the profile label; without it the MAP
+    # does not fire and the pod reaches VAP in an inconsistent state.
+    - expression: >
+        variables.profileName != ""
+      message: >
+        net.garuda-tunnel/profile label is required when any net.garuda-tunnel/ annotation is set.
+    # Rule 2: XOR invariant — transit-provider profile MUST NOT carry transit-interfaces.
+    # Mirrors the hard fail in frr-sidecar-internal/_container.tpl lines 29-30 (spec §4.2).
+    # transit-provider IS the PBR provider; it must not also be a PBR consumer.
+    - expression: >
+        !(variables.profileName == "transit-provider" && variables.hasTransitInterfaces)
+      message: >
+        Profile 'transit-provider' must not carry net.garuda-tunnel/transit-interfaces
+        (XOR invariant — mirrors frr-sidecar-internal _container.tpl lines 29-30).
+    # Rule 3: raw-mode XOR — frr-mode=raw forbids interfaces and redistribute annotations.
+    # The raw ConfigMap is the authoritative FRR source; per-interface/redistribute annotations
+    # would conflict with it. Spec §15 (Tier 3 escape hatch).
+    - expression: >
+        !(
+          object.metadata.?annotations['net.garuda-tunnel/frr-mode'].orValue("") == "raw" &&
+          (
+            'net.garuda-tunnel/interfaces' in object.metadata.?annotations.orValue({}) ||
+            'net.garuda-tunnel/redistribute' in object.metadata.?annotations.orValue({})
+          )
+        )
+      message: >
+        net.garuda-tunnel/frr-mode=raw forbids net.garuda-tunnel/interfaces and
+        net.garuda-tunnel/redistribute — the raw ConfigMap is the authoritative FRR source;
+        per-interface and redistribute annotations conflict with it.
+
+---
+# Source: garuda/templates/vap-backbone-port-security.yaml
+# ValidatingAdmissionPolicyBinding: garuda-backbone-port-security-binding
+# Scoped to this namespace only (the VAP object itself is cluster-scoped).
+# validationActions: [Deny] — hard rejection at admission.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: garuda-backbone-port-security-binding
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-backbone-port-security
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: "garuda"
+---
+# Source: garuda/templates/vap-backbone-subnet-owner.yaml
+# ValidatingAdmissionPolicyBinding: garuda-backbone-subnet-owner-binding
+# Every namespace except <namespace> and kube-system: the platform never gates itself.
+# The binding is where the exclusion lives
+# (the VAP object itself is cluster-scoped).
+# validationActions: [Deny] — hard rejection at admission.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: garuda-backbone-subnet-owner-binding
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-backbone-subnet-owner
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - "garuda"
+            - kube-system
+---
+# Source: garuda/templates/vap-validate-intent.yaml
+# ValidatingAdmissionPolicyBinding: garuda-validate-intent-binding
+# No paramRef — VAP has no paramKind (allowlist dropped per spec §7.1).
+# namespaceSelector excludes kube-system so the platform never gates itself.
+# validationActions: [Deny] — hard rejection at admission.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: garuda-validate-intent-binding
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  policyName: garuda-validate-intent
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["kube-system"]
+
+---
+# Source: garuda/templates/backbone-kube-ovn.yaml
+# Kube-OVN backbone (one-cluster topology, spec 5.3 / D12): an isolated Vpc
+# holding the backbone Subnet. Isolation comes from the Vpc: Kube-OVN routes
+# ovn-default <-> any Subnet of the *default* VPC through the cluster router,
+# but a Subnet in its own Vpc has no route to ovn-default, so a pod in another
+# namespace cannot reach the backbone. Subnet `private: true` is NOT used: in
+# v1.17.3 SetLogicalSwitchPrivate installs a default drop of `ip` and allows
+# only cidr->cidr (plus the node CIDR), which drops foreign-source transit and
+# OSPF hellos to 224.0.0.5 (spike G1). No acls either, for the same reason.
+#
+# Names: <namespace>-backbone, with a distinct -vpc suffix for the OVN router.
+# Kube-OVN rejects a Subnet and its Vpc sharing a name. The provider is
+# <NAD name>.<NAD namespace>.ovn, not derived from the Subnet name: the
+# `backbone` NAD and Subnet both use backbone.<namespace>.ovn.
+# CRDs are cluster-scoped (kubeovn.io/v1,
+# installed by the kube-ovn release), hence no metadata.namespace.
+#
+# natOutgoing: false keeps source addresses intact end-to-end (identity-aware
+# features like the pinning portal rely on them), same as isGateway=false /
+# ipMasq=false in bridge mode.
+apiVersion: kubeovn.io/v1
+kind: Vpc
+metadata:
+  name: "garuda-backbone-vpc"
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+spec:
+  namespaces:
+    - "garuda"
+---
+# Source: garuda/templates/multus-readiness-rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: g-garuda-multus-gate
+  namespace: garuda
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: multus-readiness
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+
+---
+# Source: garuda/templates/multus-readiness-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: g-garuda-multus-gate
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: multus-readiness
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["kube-multus-ds"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+
+---
+# Source: garuda/templates/multus-readiness-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: g-garuda-multus-gate
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: multus-readiness
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+subjects:
+  - kind: ServiceAccount
+    name: g-garuda-multus-gate
+    namespace: garuda
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: g-garuda-multus-gate
+
+---
+# Source: garuda/templates/multus-readiness-hook.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: g-garuda-multus-ready
+  namespace: garuda
+  labels:
+    app.kubernetes.io/name: garuda
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: g
+    garuda.managed-by: helm
+    app.kubernetes.io/component: multus-readiness
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  activeDeadlineSeconds: 360
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        # No part-of=garuda: the pod reaper requires that label, and a hook
+        # pod it deletes fails the whole helm upgrade (issue #179).
+        app.kubernetes.io/name: multus-readiness
+    spec:
+      serviceAccountName: g-garuda-multus-gate
+      restartPolicy: Never
+      containers:
+        - name: kubectl-wait
+          image: bitnami/kubectl:1.36.2@sha256:08afc880eea24f36572644ccae85fb3e573a6ff1b7161135a3ae9a5eab222df2
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              echo "Waiting for kube-multus-ds rollout (timeout 300s)..."
+              kubectl -n kube-system rollout status ds/kube-multus-ds \
+                --timeout=300s
+              echo "Waiting for all nodes Ready (timeout 120s)..."
+              kubectl wait --for=condition=Ready node --all \
+                --timeout=120s
+              echo "Multus readiness gate cleared."
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"

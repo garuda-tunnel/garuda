@@ -93,6 +93,16 @@ code runs against the public surface or a private registry without edits:
   `chart_version` together here (prefix-aware versions must exist on **both**
   surfaces first) → merge → this repository's own release.
 
+### Third-party `helm_release`
+- A third-party chart installed from an upstream HTTP Helm repository needs no
+  annotation: Renovate's built-in `terraform` manager lists a `helm_release`
+  whose `repository` (the classic `https://.../` URL), `chart` and `version`
+  are literals, on its own (e.g. `kube-ovn` in `modules/garuda_k8s/main.tf`).
+  Do NOT add a `# renovate:` line to it: the preset's regex manager would then
+  match the pin too, with a datasource it cannot resolve. It also extracts a
+  literal `oci://` repository, but not an interpolated one: garuda-owned
+  charts behind `oci_prefix` use the annotation forms above.
+
 ### Adding a new pin to Renovate tracking
 Use the annotation forms above; the preset's exact-name list for garuda-owned
 OCI artifacts (`charts/<name>`, `garuda-<name>`) must contain the new name.

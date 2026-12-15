@@ -1,3 +1,58 @@
+# --- One cluster over the host mesh (opt-in) ---
+variable "one_cluster" {
+  description = <<-EOT
+    Collapse the site onto one k3s cluster (the hub), whose nodes are joined
+    over the host mesh (infra output `mesh`). Null (default) keeps today's
+    per-node clusters and the WireGuard tunnels between them.
+
+    When set: no edge cluster, no WireGuard tunnel key-pairs or deployments;
+    one bare border-router per edge (`border-router-<edge>`) runs on the hub
+    provider pair pinned to node `<edge>` (the edge key MUST be that node's
+    k3s name, at most 39 characters for Helm's border-router-<edge> release);
+    ipt-server, Firezone, wg-hub-ros (when enabled), the hub border-router and the Firezone
+    database are pinned to `hub_node`; the hub garuda_k8s runs in Kube-OVN mode
+    (MASTER_NODES = hub_node_ip, IFACE = mesh_interface); `mtu_policy.site_mtu`
+    becomes pod_mtu; ipt_server egress role `<edge>` resolves to that edge's
+    `ospf_router_id_peer` (its border-router), `border` keeps the hub
+    border-router router-id.
+
+    Rebuild-only switch: k3s nodes cannot be switched between flannel and
+    Kube-OVN in place (the OVN DB remembers node IPs), so flipping this on an
+    existing site needs a cluster rebuild, not an apply.
+  EOT
+  type = object({
+    hub_node       = string # k3s node name of the hub; edge keys are their node names
+    hub_node_ip    = string # Kube-OVN MASTER_NODES (the hub's mesh address)
+    mesh_interface = string # Kube-OVN networking.IFACE
+    pod_mtu        = number # 1280..1420; becomes mtu_policy.site_mtu
+  })
+  default = null
+
+  validation {
+    # garuda_guest.node turns it into nodeSelector kubernetes.io/hostname=<node>:
+    # a label value, so 63 characters, DNS-1123 label form.
+    condition     = var.one_cluster == null || (can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.one_cluster.hub_node)) && length(var.one_cluster.hub_node) <= 63)
+    error_message = "one_cluster.hub_node must be the hub's k3s node name: lowercase letters, digits, '-' or '.', starting and ending with an alphanumeric, at most 63 characters."
+  }
+
+  validation {
+    # cidrhost() also accepts IPv6, so the colon check keeps MASTER_NODES IPv4
+    # (Kube-OVN's node-to-node Geneve tunnel is IPv4).
+    condition     = var.one_cluster == null || (can(cidrhost("${var.one_cluster.hub_node_ip}/32", 0)) && !strcontains(var.one_cluster.hub_node_ip, ":"))
+    error_message = "one_cluster.hub_node_ip must be an IPv4 address (Kube-OVN MASTER_NODES)."
+  }
+
+  validation {
+    condition     = var.one_cluster == null || can(regex("^[a-z][a-z0-9]{0,14}$", var.one_cluster.mesh_interface))
+    error_message = "one_cluster.mesh_interface must match ^[a-z][a-z0-9]{0,14}$ (a Linux interface name)."
+  }
+
+  validation {
+    condition     = var.one_cluster == null || (var.one_cluster.pod_mtu >= 1280 && var.one_cluster.pod_mtu <= 1420)
+    error_message = "one_cluster.pod_mtu must be between 1280 (IPv6 minimum) and 1420 (1500 minus the mesh encapsulation headroom)."
+  }
+}
+
 # --- Component sources (public GitHub/ghcr by default; a private GitLab selects both) ---
 variable "sources_prefix" {
   description = <<-EOT
@@ -167,6 +222,11 @@ variable "edges" {
     ospf_router_id_peer = string
   }))
   default = {}
+
+  validation {
+    condition     = var.one_cluster == null || alltrue([for key in keys(var.edges) : length(key) <= 39])
+    error_message = "one_cluster edge keys must be at most 39 characters: border-router-<key> is a Helm release name (maximum 53)."
+  }
 
   validation {
     condition = alltrue([
@@ -397,6 +457,8 @@ variable "host_lans" {
     into OSPF, and holds host_lan_alias on border. The node needs a return route for firezone_client_subnet via
     that alias, see examples/local-stand. The client subnet must be private (RFC 1918): the wireguard pods only
     bypass the border default for private destinations. Empty (default) changes nothing.
+    One cluster (one_cluster): the owner pods share one cluster and namespace, so the
+    Tier 2 ConfigMap is per node (frr-host-lan-<node>) instead of one frr-host-lan.
   EOT
   type        = map(string)
   default     = {}

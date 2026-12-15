@@ -12,6 +12,26 @@ borderRangeStart: ""
 # Rollout and rollback: see the `mtu_policy` row of the garuda_k8s README.
 borderMtu: null
 
+# backboneMode: how the `backbone` NAD is served.
+#   bridge   — host-local CNI bridge + host-local IPAM (flannel primary CNI).
+#   kube-ovn — Kube-OVN attachment on Vpc <namespace>-backbone-vpc and Subnet
+#              <namespace>-backbone (one-cluster topology; requires the
+#              kube-ovn primary CNI and Multus namespaceIsolation). Also
+#              renders the VAP that rejects port_security on attachments and,
+#              with nodePinning.enabled, the MAP behind net.garuda-tunnel/node.
+# Set by modules/garuda_k8s/main.tf from var.kube_ovn; never edit here.
+backboneMode: bridge
+# Gateway of the Kube-OVN Subnet (kube-ovn mode only): cidrhost(backboneSubnet, 1),
+# passed by modules/garuda_k8s. Unused in bridge mode.
+backboneGateway: ""
+
+nodePinning:
+  # Render MAP garuda-pin-node: a pod annotated net.garuda-tunnel/node=<node>
+  # gets nodeSelector kubernetes.io/hostname=<node> at admission. Only works
+  # where the primary CNI spans all nodes (kube-ovn mode); on flannel every
+  # node is its own cluster and the pin is meaningless. Set by garuda_k8s.
+  enabled: false
+
 multusReadiness:
   enabled: true
   # External image, pinned by digest. Updates are out-of-band (Renovate or manual).

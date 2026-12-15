@@ -15,6 +15,10 @@ operator and the Retain StorageClass from [`../cnpg_operator`](../cnpg_operator)
   CNPG owns the Cluster's PVCs, so a Delete class destroys the volume with the Cluster.
 - The Cluster carries `helm.sh/resource-policy: keep` (see "Uninstall keeps the database").
 - `enablePDB` is false: with one instance a PodDisruptionBudget only blocks node drains.
+- `node_selector` (default `{}`) adds `spec.affinity.nodeSelector` only when set; empty
+  renders exactly the same values as before the input existed. Set it when the Retain
+  volume is node-local and the cluster has several nodes (one k3s cluster over the host
+  mesh): the instance must come back up on the node that holds the directory.
 - Firezone's extensions (`pgcrypto`, `btree_gist`, `citext`) are trusted and created by
   the owner during migrations; there is no `postInitApplicationSQL`.
 
@@ -59,6 +63,7 @@ section 9. Object-store backups were removed as unused (history at garuda-intern
 | `storage_class` | string | `local-path-retain` | Retain StorageClass, see Contract. |
 | `image` | string | (required) | Postgres image, `tag@digest`-pinned. Annotate it as in Usage below (org Renovate tag@digest manager, `versioning=regex:` keeps the flavour). |
 | `chart_version` | string | (required) | `cluster` chart version, pinned with a `# renovate: datasource=docker depName=ghcr.io/cloudnative-pg/charts/cluster` annotation; empty is rejected (it would install the latest chart). |
+| `node_selector` | map(string) | `{}` | Label selector rendered as the Cluster's `spec.affinity.nodeSelector`; empty adds no affinity. Keys and values must be non-empty. |
 
 ## Outputs
 

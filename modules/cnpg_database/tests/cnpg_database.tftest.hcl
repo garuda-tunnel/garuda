@@ -187,3 +187,72 @@ run "rendered_values_are_exactly_the_plain_initdb_cluster" {
     error_message = "rendered values must be exactly the plain initdb cluster (no backup, plugin or recovery keys)."
   }
 }
+
+# Validates: A node_selector pins the single-instance Cluster to one node.
+# Code: variables.tf::node_selector, main.tf::helm_release.database
+# Assertion: the rendered Cluster carries spec.affinity.nodeSelector (CNPG
+#   AffinityConfiguration: a plain key/value map) equal to the input.
+# Method: Plan with mock providers, yamldecode values[0] and compare to inputs.
+run "node_selector_pins_the_cluster" {
+  command = plan
+
+  variables {
+    node_selector = { "kubernetes.io/hostname" = "hub" }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.database.values[0]).cluster.affinity.nodeSelector["kubernetes.io/hostname"] == "hub"
+    error_message = "node_selector must render as the Cluster's spec.affinity.nodeSelector."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.database.values[0]).cluster.affinity == { nodeSelector = var.node_selector }
+    error_message = "affinity must carry only the nodeSelector (nothing else is requested)."
+  }
+}
+
+# Validates: The default (empty) node_selector renders exactly the same values
+# as before the input existed (no affinity key at all, not an empty one).
+# Code: main.tf::helm_release.database
+# Assertion: the decoded values have no cluster.affinity key and still equal the
+#   plain initdb cluster map.
+# Method: Plan with defaults and compare yamldecode(values[0]) to the map.
+run "node_selector_default_renders_no_affinity" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.database.values[0]).cluster), "affinity")
+    error_message = "an empty node_selector must not render a cluster.affinity key."
+  }
+
+  assert {
+    condition = yamldecode(helm_release.database.values[0]) == {
+      fullnameOverride = "postgres"
+      cluster = {
+        instances             = 1
+        imageName             = var.image
+        enableSuperuserAccess = false
+        enablePDB             = false
+        annotations           = { "helm.sh/resource-policy" = "keep" }
+        storage               = { size = "2Gi", storageClass = "local-path-retain" }
+        initdb                = { database = "firezone", owner = "firezone" }
+      }
+    }
+    error_message = "default values must be unchanged by the node_selector input."
+  }
+}
+
+# Validates: An empty node_selector value is rejected at the trust boundary
+# (a nodeSelector term with no values matches nothing and strands the Cluster).
+# Code: variables.tf::node_selector validation
+# Assertion: Plan fails on var.node_selector.
+# Method: Plan with an empty value and expect the variable validation failure.
+run "node_selector_rejects_empty_value" {
+  command = plan
+
+  variables {
+    node_selector = { "kubernetes.io/hostname" = "" }
+  }
+
+  expect_failures = [var.node_selector]
+}

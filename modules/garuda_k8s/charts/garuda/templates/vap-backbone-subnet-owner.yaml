@@ -1,0 +1,131 @@
+{{- if eq .Values.backboneMode "kube-ovn" }}
+{{- $backbone := printf "%s-backbone" .Values.namespace }}
+# ValidatingAdmissionPolicy: garuda-backbone-subnet-owner
+# API: admissionregistration.k8s.io/v1 (GA since k8s v1.30)
+# Kube-OVN mode only (one-cluster topology): only namespace <namespace> may
+# place a pod on the backbone Subnet <namespace>-backbone (spec D12 / E5).
+#
+# Why: the backbone Subnet lives in its own Vpc that lists <namespace> only,
+# but Kube-OVN honours a pod's ovn.kubernetes.io/logical_switch annotation with
+# a bare Subnet lookup (v1.17.3 pkg/controller/pod.go getPodDefaultSubnet,
+# getPodAttachmentNet) and never checks the Subnet's or Vpc's namespaces, so a
+# pod in ANY namespace with logical_switch: <namespace>-backbone gets a backbone
+# address (found live on the stand, plan 3 Task 8 Step 2). The same goes for
+# the namespace-level annotation: getPodDefaultSubnet iterates the Namespace's
+# ovn.kubernetes.io/logical_switch list for every pod that names no subnet.
+#
+# Key shapes (kube-ovn v1.17.3 pkg/util/const.go):
+#   ovn.kubernetes.io/logical_switch                       primary NIC
+#   <provider>.kubernetes.io/logical_switch                attachment NIC, provider = <nad>.<ns>.ovn
+#   <provider>.<interface>.kubernetes.io/logical_switch    one NAD attached twice
+# matched by one regex: an optional prefix without '/' (empty for the primary
+# NIC key), then ovn, an optional .<interface>, then kubernetes.io/logical_switch
+# (same shape as the port-security regex). Value: the Namespace annotation is a
+# comma-separated list of Subnet names (pkg/controller/namespace.go
+# handleAddNamespace joins with ','), the pod annotation is one name; split on
+# ',' and trim, so both are covered.
+#
+# Kube-OVN also reserves an IP/LSP from networks/default-network before Multus
+# namespaceIsolation rejects the sandbox. Deny explicit <namespace>/backbone
+# selectors in comma lists and JSON objects (key order/case does not matter).
+# CEL has no JSON decoder: foreign JSON selectors must use unescaped strings.
+# Only values containing both literal "<namespace>" and "backbone" tokens need
+# the fail-closed shape checks; unrelated NADs may use nested options/strings.
+# Short-form whitespace matches Go's unicode.IsSpace, as the NAD parser trims
+# each namespace/name/interface part with strings.TrimSpace. Unqualified names
+# resolve in the pod's own namespace and are not foreign backbone references.
+#
+# Objects: Pods in every namespace EXCEPT <namespace> and kube-system (the
+# platform never gates itself; fabric pods in <namespace> attach
+# the backbone by design), CREATE and UPDATE (UPDATE catches an out-of-band
+# kubectl annotate on a running pod). Namespaces other than <namespace>, CREATE
+# and UPDATE: kube-ovn-controller writes the annotation itself from the Subnets
+# bound to the namespace (spec.namespaces, namespaceSelectors, Vpc
+# defaultSubnet); <namespace>-backbone is bound to none of these, so a write
+# that names it is never the controller's and the deny only fires on a value
+# listing it.
+#
+# Not covered (RBAC, not namespace isolation): ovn.kubernetes.io/ip_pool naming
+# an IPPool CR whose spec.subnet is the backbone; creating such an IPPool needs
+# cluster-scoped kubeovn.io/ippools rights. ip_address / ip_pool with literal
+# addresses are confined to the already selected Subnet by Kube-OVN
+# (pkg/ipam/subnet.go staticAddressFamilyForIP, ErrOutOfRange).
+#
+# Guards (same as garuda-backbone-port-security): matchConditions
+# has(object.metadata.annotations) — without it, failurePolicy Fail denies
+# every object without annotations. Inside exists(k, ...) k is always a key of
+# the map, so object.metadata.annotations[k] is always defined (no CEL .?
+# indexing on k3s v1.36.1).
+# CEL invariants: no `#`, no .?['key'] indexing.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: garuda-backbone-subnet-owner
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: has-annotations
+      expression: >
+        has(object.metadata.annotations)
+  validations:
+    - expression: >
+        !object.metadata.annotations.exists(k,
+          k.matches('^[^/]*ovn([.][^./]+)?[.]kubernetes[.]io/logical_switch$') &&
+          '{{ $backbone }}' in object.metadata.annotations[k].split(',').map(s, s.trim()))
+      message: >
+        only namespace {{ .Values.namespace }} may use the backbone subnet (spec D12)
+    - expression: >
+        !object.metadata.annotations.exists(k,
+          k in ['k8s.v1.cni.cncf.io/networks', 'v1.multus-cni.io/default-network'] &&
+          (object.metadata.annotations[k].trim().startsWith('[') ||
+           object.metadata.annotations[k].trim().startsWith('{') ?
+            object.metadata.annotations[k].contains('\\') ||
+            (object.metadata.annotations[k].contains('"{{ .Values.namespace }}"') &&
+             object.metadata.annotations[k].contains('"backbone"') &&
+              (object.metadata.annotations[k].matches(r'\{[^{}]*\{') ||
+               object.metadata.annotations[k].findAll(r'"[^"]*"').exists(s,
+                 s.contains('{') || s.contains('}')) ||
+               object.metadata.annotations[k].findAll(r'\{[^{}]*\}').exists(n,
+                 n.matches(r'"(?i:namespace)"\s*:\s*"{{ .Values.namespace }}"') &&
+                 n.matches(r'"(?i:name)"\s*:\s*"backbone"'))))
+          :
+            object.metadata.annotations[k].split(',').exists(n,
+              n.matches(r'^[\x09-\x0d\x85\p{Z}]*{{ .Values.namespace }}[\x09-\x0d\x85\p{Z}]*/[\x09-\x0d\x85\p{Z}]*backbone[\x09-\x0d\x85\p{Z}]*(@[\x09-\x0d\x85\p{Z}]*[^,@/]*)?[\x09-\x0d\x85\p{Z}]*$'))))
+      message: >
+        only namespace {{ .Values.namespace }} may select the backbone NAD; foreign JSON network selectors must use unescaped strings (spec D12)
+---
+# ValidatingAdmissionPolicyBinding: garuda-backbone-subnet-owner-binding
+# Every namespace except <namespace> and kube-system: the platform never gates itself.
+# The binding is where the exclusion lives
+# (the VAP object itself is cluster-scoped).
+# validationActions: [Deny] — hard rejection at admission.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: garuda-backbone-subnet-owner-binding
+  labels:
+    {{- include "garuda.labels" . | nindent 4 }}
+spec:
+  policyName: garuda-backbone-subnet-owner
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - {{ .Values.namespace | quote }}
+            - kube-system
+{{- end -}}

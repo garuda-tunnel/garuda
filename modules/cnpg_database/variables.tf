@@ -75,3 +75,16 @@ variable "chart_version" {
     error_message = "chart_version must not be empty (an empty helm version installs the latest chart)."
   }
 }
+
+variable "node_selector" {
+  description = "Pin the Cluster's instance pod to one node (Cluster spec.affinity.nodeSelector, a plain label selector). Set it when the data volume is a node-local Retain class on one node of a multi-node cluster (one k3s cluster over the host mesh); empty (default) adds no affinity and the chart's values are unchanged."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    # An empty label value selects nothing: the instance pod would stay Pending.
+    condition     = alltrue([for k, v in var.node_selector : length(k) > 0 && length(v) > 0])
+    error_message = "node_selector keys and values must be non-empty label keys/values."
+  }
+}

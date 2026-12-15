@@ -1,6 +1,8 @@
 locals {
+  # site_mtu: the WireGuard tunnel overhead (default) or the mesh encapsulation
+  # headroom the infra unit reports as one_cluster.pod_mtu.
   mtu_policy = {
-    site_mtu = 1330
+    site_mtu = var.one_cluster == null ? 1330 : var.one_cluster.pod_mtu
   }
 
   # Garuda chart version deployed via module.garuda_k8s_*.
@@ -18,7 +20,7 @@ locals {
 # --- WireGuard tunnel key-pairs (one tunnel object per edge) ---
 
 module "wireguard_tunnel" {
-  for_each = var.edges
+  for_each = local.wg_edges
 
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
   source = "git::${var.sources_prefix}/wireguard.git//tunnel?ref=v1.2.0"
@@ -46,7 +48,7 @@ module "wireguard_tunnel" {
 # Adding a third edge is now a single var.edges (inputs.tfvars.yaml) entry.
 
 module "garuda_k8s" {
-  for_each = var.edges
+  for_each = local.wg_edges
   source   = "./modules/garuda_k8s"
 
   providers = {
@@ -69,7 +71,7 @@ module "garuda_k8s" {
 # earlier default_originate="true" (disproven spec §14 #7) is removed.
 
 module "garuda_guest_wireguard_kube_edge" {
-  for_each = var.edges
+  for_each = local.wg_edges
   source   = "./modules/garuda_guest"
 
   profile              = "ospf-router"
@@ -87,7 +89,7 @@ module "garuda_guest_wireguard_kube_edge" {
 # --- WireGuard Kubernetes workloads: edge side (one deployment per edge) ---
 
 module "wireguard_kube_edge" {
-  for_each = var.edges
+  for_each = local.wg_edges
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
   source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
   # renovate: datasource=docker depName=charts/wireguard
@@ -195,6 +197,8 @@ module "garuda_k8s_hub" {
   mtu_policy             = local.mtu_policy
   pod_reaper_max_unready = var.pod_reaper_max_unready
   oci_prefix             = var.oci_prefix
+  # One cluster over the host mesh: Kube-OVN primary CNI; null keeps flannel.
+  kube_ovn = local.hub_kube_ovn
 }
 
 # --- garuda_guest intent for hub-side edge WireGuard workloads (per edge) ---
@@ -202,7 +206,7 @@ module "garuda_k8s_hub" {
 # No default_originate (hub does not inject a default route into OSPF).
 
 module "garuda_guest_wireguard_kube_hub" {
-  for_each = var.edges
+  for_each = local.wg_edges
   source   = "./modules/garuda_guest"
 
   profile              = "ospf-router"
@@ -216,7 +220,7 @@ module "garuda_guest_wireguard_kube_hub" {
 # --- Hub-side WireGuard kube deployments (one per edge tunnel) ---
 
 module "wireguard_kube_hub" {
-  for_each = var.edges
+  for_each = local.wg_edges
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
   source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
   # renovate: datasource=docker depName=charts/wireguard
@@ -256,6 +260,12 @@ module "garuda_guest_wireguard_kube_hub_ros" {
   interfaces           = "backbone,${module.wireguard_tunnel_hub_ros[0].peers["core"].kernel_ifname}"
   redistribute         = "kernel"
   transit_interfaces   = "wg-hub-ros"
+
+  frr_extra_configmap = local.guest_frr["wg-hub-ros"].frr_extra_configmap
+  configmaps          = local.guest_frr["wg-hub-ros"].configmaps
+
+  # Pin to the hub node in one-cluster mode ("" = no pin).
+  node = local.hub_node
 }
 
 # --- Hub-side WireGuard kube deployment for RouterOS tunnel ---
@@ -302,6 +312,7 @@ module "cert_manager" {
   rfc2136                       = var.cert_manager_rfc2136
   acme_ca_bundle                = var.cert_manager_acme_ca_bundle
   extra_args                    = var.cert_manager_extra_args
+  node_selector                 = local.cert_manager_node_selector
 
   depends_on = [module.garuda_k8s_hub]
 }
@@ -347,6 +358,12 @@ module "garuda_guest_firezone_kube" {
   passive_interfaces   = "wg-firezone"
   redistribute         = "connected,kernel"
   transit_interfaces   = "wg-firezone"
+
+  frr_extra_configmap = local.guest_frr["firezone"].frr_extra_configmap
+  configmaps          = local.guest_frr["firezone"].configmaps
+
+  # Pin to the hub node in one-cluster mode ("" = no pin).
+  node = local.hub_node
 }
 
 # --- Firezone database (hub, CNPG) ---
@@ -380,6 +397,8 @@ module "firezone_db" {
   database      = "firezone"
   owner         = "firezone"
   storage_class = local.firezone_database.storage_class
+  # One cluster: keep the data volume on the hub node ({} = no pin).
+  node_selector = local.firezone_db_node_selector
 }
 
 # --- Firezone (hub, k8s) ---
@@ -434,15 +453,21 @@ module "garuda_guest_ipt_server_kube" {
   networks             = ["backbone"]
   interfaces           = "backbone"
   # transit_interfaces intentionally absent: XOR with profile=transit-provider
+
+  frr_extra_configmap = local.guest_frr["ipt-server"].frr_extra_configmap
+  configmaps          = local.guest_frr["ipt-server"].configmaps
+
+  # Pin to the hub node in one-cluster mode ("" = no pin).
+  node = local.hub_node
 }
 
 # --- ipt_server (hub, k8s) ---
 
 module "ipt_server_kube" {
   # renovate: datasource=gitlab-tags depName=garuda/router
-  source = "git::${var.sources_prefix}/router.git//kube?ref=v2.0.2"
+  source = "git::${var.sources_prefix}/router.git//kube?ref=v2.0.3"
   # renovate: datasource=docker depName=charts/ipt-server
-  chart_version = "2.0.2"
+  chart_version = "2.0.3"
   oci_prefix    = var.oci_prefix
 
   providers = {
@@ -484,9 +509,12 @@ module "garuda_guest_border_router" {
   # Same value also passed to the guest module's ospf{} for the egress-setup initContainer.
   ospf_router_id = var.border_router.router_id
 
-  redistribute        = lookup(local.host_lan_frr, "hub", local.host_lan_frr_none).redistribute
-  frr_extra_configmap = lookup(local.host_lan_frr, "hub", local.host_lan_frr_none).frr_extra_configmap
-  configmaps          = lookup(local.host_lan_frr, "hub", local.host_lan_frr_none).configmaps
+  redistribute        = local.guest_frr["border-router"].redistribute
+  frr_extra_configmap = local.guest_frr["border-router"].frr_extra_configmap
+  configmaps          = local.guest_frr["border-router"].configmaps
+
+  # Pin to the hub node in one-cluster mode ("" = no pin).
+  node = local.hub_node
 }
 
 # --- Local border egress (hub) ---
@@ -516,6 +544,61 @@ module "border_router" {
   # init container (BR_ADDRESS derivation). Decision #5 exception.
   ospf       = { router_id = var.border_router.router_id }
   mtu_policy = local.mtu_policy
+
+  depends_on = [module.garuda_k8s_hub]
+}
+
+# --- garuda_guest intent for the per-edge border-router workloads (one cluster) ---
+# One cluster only (local.br_edges): the WireGuard pod that used to own an edge's
+# border interface is gone, so a bare border-router on that edge's node takes
+# over. Border profile, host-LAN Tier 2 snippet for its node, pinned to node <k>
+# (the edge key is the node's k3s name). Router-id = ospf_router_id_peer: the
+# per-node topology already advertises this /32 from the edge, so ipt_server
+# keeps the same next-hop for that role.
+
+module "garuda_guest_border_router_edge" {
+  for_each = local.br_edges
+  source   = "./modules/garuda_guest"
+
+  profile              = "border"
+  garuda_chart_version = local.garuda_chart_version
+  networks             = ["backbone", "border"]
+  mtu_policy           = local.mtu_policy # hash-only: rolls the pods when the border NAD MTU changes
+  ospf_router_id       = each.value.ospf_router_id_peer
+
+  redistribute        = local.guest_frr["border-router-${each.key}"].redistribute
+  frr_extra_configmap = local.guest_frr["border-router-${each.key}"].frr_extra_configmap
+  configmaps          = local.guest_frr["border-router-${each.key}"].configmaps
+
+  node = each.key
+}
+
+# --- Per-edge border egress (one cluster; on the hub cluster, pinned to the edge node) ---
+# Same contract as module.border_router, for an edge: owns the node's local
+# border egress (dummy0 /32 advertised via OSPF, default via the discovered
+# border gateway, masquerade) so ipt_server routes that edge's traffic to it
+# via gw=<router_id>.
+module "border_router_edge" {
+  for_each = local.br_edges
+  # renovate: datasource=gitlab-tags depName=garuda/border-router
+  source = "git::${var.sources_prefix}/border-router.git?ref=v2.0.2"
+  # renovate: datasource=docker depName=charts/border-router
+  chart_version = "2.0.2"
+  oci_prefix    = var.oci_prefix
+
+  providers = {
+    helm       = helm.hub
+    kubernetes = kubernetes.hub
+  }
+
+  namespace   = module.garuda_k8s_hub.namespace
+  name        = "border-router-${each.key}"
+  image       = var.border_router_image
+  annotations = module.garuda_guest_border_router_edge[each.key].annotations
+  labels      = module.garuda_guest_border_router_edge[each.key].labels
+  configmaps  = module.garuda_guest_border_router_edge[each.key].configmaps
+  ospf        = { router_id = each.value.ospf_router_id_peer }
+  mtu_policy  = local.mtu_policy
 
   depends_on = [module.garuda_k8s_hub]
 }
