@@ -84,7 +84,8 @@ podReaper:
 # hello 5 / dead 15 (D1/D2); redistribute rendered at column 0 so the profile template's
 # 2-space indent lands it inside `router ospf` (D3); passive-interface support via
 # OSPF_PASSIVE_INTERFACES (D11). Pairs with chart 0.7.2 (transit route-map + passive env).
+# 0.3.7: announce FRR interface aliases after address setup to refresh host ARP on pod restart.
 # Override per-stand with --set frr_sidecar_image=<ref>.
 # Override per-pod with net.garuda-tunnel/sidecar-image annotation (Tier 1 escape hatch, spec §15).
 # renovate: datasource=docker depName=garuda-frr-sidecar
-frr_sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.6"
+frr_sidecar_image: "ghcr.io/garuda-tunnel/garuda-frr-sidecar:0.3.7"
