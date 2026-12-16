@@ -82,7 +82,7 @@ routes = [
 
 Pinning assigns individual source clients to a specific egress for `pinning_ttl`
 seconds. Add the egress to `pinning_egress` (mini-site emits one entry per edge
-key plus `border`):
+key plus `border`, or the names you give `pinning_egress` as name → role):
 
 ```hcl
 pinning_egress = {

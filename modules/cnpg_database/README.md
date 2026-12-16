@@ -42,8 +42,11 @@ it `Available` again.
 ## Durability
 
 The bytes live where the platform puts the StorageClass: the k3s local-path base directory
-(`default-local-storage-path`, default `/var/lib/rancher/k3s/storage`), which a site points at
-its backed-up data disk (infra unit `k3s_config`; the local stand uses `/opt/data/local-path-provisioner`).
+(`default-local-storage-path`, default `/var/lib/rancher/k3s/storage`). A site puts that on its
+backed-up disk in one of two ways: `examples/mini-site` sets `proxmox.hub.data_disk_gb`, and its
+infra unit mounts the data disk at `/var/lib/rancher/k3s` itself (the default directory is then
+already on the disk; no k3s key needed); the local stand instead keeps one disk and moves the
+directory with `default-local-storage-path = /opt/data/local-path-provisioner`.
 The platform's data-disk backup is the only copy, so a lost disk is a lost database.
 A VM rebuild loses the k3s datastore (PV, PVC and Cluster objects) in every case; the
 directory survives only if the data disk does. After a rebuild re-attach the old volume to a

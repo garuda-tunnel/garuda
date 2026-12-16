@@ -44,9 +44,10 @@ It exports facts that `garuda/` consumes:
 |-------------------------|--------------------------|------------------------------------------------|
 | `connection_data_hub`   | `connection_data` object | SSH identity for garuda-tunnel (the one cluster is reached through the hub); optional for `garuda/`, which does not read it |
 | `connection_data_edges` | map of `connection_data` | Not read by `garuda/`: operator SSH into an edge node (a k3s agent) |
-| `connection_data_client`| `connection_data` object | The idle test-client VM (not a cluster node)   |
+| `connection_data_client`| `connection_data` object or `null` | The idle test-client VM (not a cluster node; `null` when `proxmox.client` is not set) |
 | `cloudflare_hub`        | DNS record object        | Hub FQDN: k3s API `tls-san` and the `wg-hub-ros` endpoint host |
 | `cloudflare_edges`      | map of DNS records       | Edge FQDNs (not read by `garuda/`)             |
+| `cloudflare_portal`     | DNS record object or `null` | The Firezone portal CNAME when `firezone_fqdn` is set to its own name (not read by `garuda/`; informational); `null` otherwise |
 | `mesh`                  | mesh object              | `garuda/` input `infra_mesh`                   |
 | `routeros`              | RouterOS bootstrap object (null when `routeros_enabled = false`) | `wireguard/routeros` module |
 

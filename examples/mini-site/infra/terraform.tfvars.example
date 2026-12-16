@@ -26,6 +26,9 @@ proxmox = {
     memory_mb = 4096
     disk_gb   = 40
   }
+  # Optional test client (an idle, egress-only VM, not bootstrapped): omit
+  # `client` (or set it to null) for a site without one — a production site
+  # has none. connection_data_client is then null.
   client = {
     address   = "203.0.113.185"
     cores     = 1

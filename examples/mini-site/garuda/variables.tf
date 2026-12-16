@@ -214,6 +214,32 @@ variable "base_domain" {
   type        = string
 }
 
+# --- Firezone portal name (optional; the same key is read by infra/) ---
+variable "firezone_fqdn" {
+  description = <<-EOT
+    DNS name the Firezone portal is served on. Null (default) keeps the
+    portal on the hub FQDN (hub_fqdn_prefix.base_domain). When set, Firezone
+    advertises it (EXTERNAL_URL, HTTPRoute host) and the platform Gateway
+    issues its certificate for it; pass the same value to infra/, which
+    creates the CNAME to the hub record. WireGuard clients dial the endpoint
+    Firezone hands out (the host of EXTERNAL_URL with WIREGUARD_PORT): with
+    this set, the portal name — hence the unproxied CNAME. Changing it
+    changes neither existing client configs nor the default endpoint
+    Firezone stored at first boot (see README).
+  EOT
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    # Lowercase DNS name of dot-separated labels; no trailing dot. The same
+    # rule as infra/ (which compares it to the hub FQDN): a Gateway listener
+    # hostname is a DNS name, not a case-insensitive string.
+    condition     = var.firezone_fqdn == null || can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$", var.firezone_fqdn)) && length(var.firezone_fqdn) <= 253
+    error_message = "firezone_fqdn must be a lowercase DNS name of at least two labels (letters, digits, hyphens; no trailing dot), at most 253 characters."
+  }
+}
+
 # --- Edges (mirrors the infra edges: k3s node name -> border-router router-id) ---
 variable "edges" {
   description = <<-EOT
@@ -322,6 +348,39 @@ EOT
       ])
     )
     error_message = "ipt_route_groups must contain groups with egress entries that are edge keys from var.edges or \"border\"."
+  }
+}
+
+# --- Pinning names shown in the self-service portal (name -> role) ---
+variable "pinning_egress" {
+  description = <<-EOT
+    Names users pick in the ipt_server self-service portal, mapped to the
+    role that owns the egress: an edge key from var.edges or "border" (the
+    hub's local border_router). Each name becomes a pinning_egress entry
+    { gw = <next-hop of the role> }, the same next-hop ipt_route_groups
+    resolve roles to. Null (default) keeps the derived catalog: one entry per
+    edge key plus "border".
+
+    A name must match ^[a-z0-9_-]+$ and must not be "auto" (reserved for the
+    no-pin selection): the same rule ipt_server applies, enforced here so a
+    bad name fails the plan and not the pod. {} is refused: ipt-server reads
+    an empty catalog as "pinning off".
+
+    ipt-server keeps the pins in memory and takes the catalog from its env
+    ConfigMap, whose checksum rolls the pod: ANY change here (a rename, a
+    new or dropped entry, another role) restarts ipt-server and drops every
+    pin. Those clients follow the routing policy until they pick an egress
+    again; a name that is gone cannot be picked.
+  EOT
+  type        = map(string)
+  default     = null
+
+  validation {
+    condition = var.pinning_egress == null || (length(var.pinning_egress) > 0 && alltrue([
+      for name, role in var.pinning_egress :
+      can(regex("^[a-z0-9_-]+$", name)) && lower(name) != "auto" && contains(concat(keys(var.edges), ["border"]), role)
+    ]))
+    error_message = "pinning_egress must not be empty ({} disables pinning; use null for the derived catalog); names must match ^[a-z0-9_-]+$ and must not be \"auto\"; each value must be an edge key from var.edges or \"border\"."
   }
 }
 

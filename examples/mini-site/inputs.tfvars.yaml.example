@@ -16,6 +16,23 @@ env_slug: mini-site
 base_domain: example.net
 hub_fqdn_prefix: hub
 
+# Optional: serve the Firezone portal on its own name instead of the hub FQDN
+# (hub.example.net). Both units read this one key: infra/ creates an unproxied
+# CNAME to the hub record (TTL 60, inside the Cloudflare zone, not an edge
+# FQDN), garuda/ points Firezone's EXTERNAL_URL/HTTPRoute and the Gateway
+# certificate at it. WireGuard clients dial THIS name: Firezone hands out
+# <host of EXTERNAL_URL>:<WIREGUARD_PORT> and stores it as the default client
+# endpoint at first boot — hence unproxied. Renaming the key changes neither
+# the issued client configs nor that stored value (Settings -> Client Defaults -> Endpoint):
+# keep the old record until the clients moved. Firezone's OIDC redirect URI
+# (https://<name>/auth/oidc/google/callback) follows the name too: every name
+# used must be authorised in the Google OIDC client. Changing it on a live
+# site recreates the record (a short DNS gap) and reissues the certificate; a
+# final name that already exists is adopted with an import block, after
+# `state rm` of the staging instance (infra/README.md, "Cutover to an
+# existing portal record").
+# firezone_fqdn: vpn.example.net
+
 # --- infra/ ---
 proxmox:
   endpoint: "https://pve.example.net:8006/"
@@ -31,6 +48,34 @@ proxmox:
     cores: 2
     memory_mb: 4096
     disk_gb: 40
+    # Optional: a second disk (virtio1, serial garuda-data, backup = true) on
+    # the same datastore for the k3s data directory /var/lib/rancher/k3s, i.e.
+    # the CNPG database (local-path volumes). infra/ formats the empty disk
+    # ext4 and mounts it there with infra.k3s.data_disk before k3s. Captured
+    # by the Proxmox backup job of the datastore. The disk is a disk of the
+    # hub VM: replacing or destroying the hub, or unsetting this key, DELETES
+    # it (recovery: the Proxmox backup only), so protection below is required
+    # with it. Grow-only: raising it resizes the disk in place, lowering it
+    # fails (Proxmox cannot shrink). Enabling it on a running hub is a
+    # maintenance window (infra/README.md, "Hub data disk").
+    # data_disk_gb: 50
+    # The Proxmox protection flag on the hub VM: refuses remove-VM and
+    # remove-disk in the UI/API. Required true with data_disk_gb (the plan
+    # refuses a data disk without it); optional otherwise. It does NOT make
+    # a replacing or destroying apply harmless: the apply first hard-stops
+    # the hub (stop_on_destroy) and then fails on the protected VM — the
+    # service is down until `qm start`. Never apply such a plan. With the
+    # data disk kept the flag can only be cleared in the Proxmox UI (the
+    # plan refuses protection = false): back up, clear it there, then apply.
+    # protection: true
+  # Optional test client: an idle, egress-only VM on the Proxmox node (not
+  # bootstrapped with k3s, user ubuntu, the stand key by path) for checking the
+  # site from the inside as a plain user. A production site has no test
+  # client: omit the key (or set `client: null`) — infra/ then plans no client
+  # VM, no client keyscan, and connection_data_client is null. A site that
+  # already has the client keeps it: leave the block in place, infra/ adopts
+  # the VM at its new address (no recreate). Removing the block from a site
+  # that has one destroys the VM on purpose.
   client:
     address: 203.0.113.185
     cores: 1
@@ -126,7 +171,11 @@ operator_ssh_keys:
   - "operator:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample operator@example"
 
 # RouterOS bootstrap is gated by this flag; stands without RouterOS (the
-# Proxmox stand) set false and may leave the routeros_* keys null.
+# Proxmox stand) set false and may leave the routeros_* keys null. A site
+# whose RouterOS already exists (a migration) must not run infra's bootstrap
+# (interface list LAN, DNS servers) but garuda/ needs the flag true for the
+# hub-ros tunnel: override routeros_enabled = false for the infra unit only,
+# in infra/terragrunt.hcl `inputs` (infra/README.md, "RouterOS bootstrap").
 routeros_enabled: true
 
 routeros:
@@ -198,6 +247,20 @@ cert_manager_email: "ops@example.net"
 # regex). May be empty: with ipt_route_groups null the default route groups
 # apply with the catch-all rules only.
 ipt_routes_germany_nets: ["203.0.113.0/26", "203.0.113.64/26"]
+
+# Optional: the egress names users pick in the ipt-server self-service portal,
+# name -> role (an edges key, or "border" for the hub's local border-router).
+# Unset: one entry per edges key plus "border" (the portal shows node names).
+# A name must match ^[a-z0-9_-]+$ and must not be "auto"; {} is refused (it
+# would silently disable pinning). ipt-server keeps the pins in memory and
+# takes this map from its env ConfigMap, whose checksum rolls the pod: ANY
+# change here restarts ipt-server and drops every pin — those clients follow
+# the routing policy until they pick an egress again.
+# pinning_egress:
+#   usa: usa
+#   mexico: mexico
+#   yandex: yandex
+#   russia: border
 
 # Sensitive values — supply via SOPS-encrypted secrets in your wrapper.
 firezone_admin_password: "REPLACE_WITH_SOPS_SECRET"

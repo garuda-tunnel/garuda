@@ -32,11 +32,11 @@ output "connection_data_edges" {
 }
 
 # Test-client VM connection bundle. The client is not bootstrapped, so the
-# cloud-init user is the only login.
+# cloud-init user is the only login. Null without a client VM.
 output "connection_data_client" {
-  description = "SSH connection bundle for the Proxmox test-client VM (user ubuntu, stand key by path)."
+  description = "SSH connection bundle for the Proxmox test-client VM (user ubuntu, stand key by path), or null when proxmox.client is not set."
   sensitive   = true
-  value = {
+  value = var.proxmox.client == null ? null : {
     host                 = var.proxmox.client.address
     user                 = "ubuntu"
     connection           = "ssh"
@@ -44,7 +44,7 @@ output "connection_data_client" {
     password             = null
     ssh_private_key_file = var.ssh_private_key_file
     ssh_private_key      = null
-    instance_token       = proxmox_virtual_environment_vm.client.id
+    instance_token       = proxmox_virtual_environment_vm.client[0].id
   }
 }
 
@@ -65,6 +65,17 @@ output "cloudflare_edges" {
       zone_id     = data.cloudflare_zone.main.id
       record_name = r.hostname
     }
+  }
+}
+
+# Firezone portal record (firezone_fqdn): CNAME to the hub record. Null when
+# the portal runs on the hub record (firezone_fqdn unset or equal to the hub
+# FQDN).
+output "cloudflare_portal" {
+  description = "Cloudflare record of the Firezone portal ({zone_id, record_name}), or null when the portal is served on the hub record."
+  value = var.firezone_fqdn == null || length(cloudflare_record.portal) == 0 ? null : {
+    zone_id     = data.cloudflare_zone.main.id
+    record_name = cloudflare_record.portal[0].hostname
   }
 }
 
@@ -106,4 +117,15 @@ output "test_mesh_peers" {
 output "test_k3s_config" {
   description = "Internal: k3s config.yaml keys per node. Testing use only."
   value       = local.k3s_config
+}
+
+output "test_k3s_data_disk" {
+  description = "Internal: per-host data disk step wiring (hosts, generation, vars), exactly as passed to module.k3s_data_disk. Testing use only."
+  value = {
+    for name, step in local.k3s_data_disk : name => {
+      hosts      = { (name) = local.k3s_hosts[name] }
+      generation = step.host_generation
+      vars       = step.vars
+    }
+  }
 }

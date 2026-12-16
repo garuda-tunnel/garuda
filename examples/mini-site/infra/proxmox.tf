@@ -17,6 +17,7 @@ resource "proxmox_virtual_environment_vm" "hub" {
 
   pool_id         = var.proxmox.pool_id
   stop_on_destroy = true
+  protection      = var.proxmox.hub.protection
 
   agent {
     enabled = true
@@ -36,6 +37,20 @@ resource "proxmox_virtual_environment_vm" "hub" {
     import_from  = var.proxmox.image_file_id
     interface    = "scsi0"
     size         = var.proxmox.hub.disk_gb
+  }
+
+  # The k3s data directory (hence the CNPG database) on its own disk, mounted
+  # by infra.k3s.data_disk through the serial's by-id path. Included in the
+  # Proxmox backup. Grow-only: a smaller data_disk_gb fails at the provider.
+  dynamic "disk" {
+    for_each = var.proxmox.hub.data_disk_gb == null ? [] : [1]
+    content {
+      datastore_id = var.proxmox.datastore_id
+      interface    = "virtio1"
+      serial       = "garuda-data"
+      backup       = true
+      size         = var.proxmox.hub.data_disk_gb
+    }
   }
 
   network_device {
@@ -70,8 +85,11 @@ resource "proxmox_virtual_environment_vm" "hub" {
 }
 
 # Egress-only idle test client: no firewall rules, no NAT — sshd with key-only
-# login is its only listener. Not bootstrapped with k3s.
+# login is its only listener. Not bootstrapped with k3s. Optional
+# (proxmox.client): a production site has no test client.
 resource "proxmox_virtual_environment_vm" "client" {
+  count = var.proxmox.client == null ? 0 : 1
+
   name        = "${var.env_slug}-client"
   node_name   = var.proxmox.node_name
   description = "garuda mini-site smoke client"
@@ -126,4 +144,12 @@ resource "proxmox_virtual_environment_vm" "client" {
   operating_system {
     type = "l26"
   }
+}
+
+# The client became optional (count): a site that keeps its client keeps the
+# same VM — OpenTofu adopts the instance at its former address instead of
+# planning a destroy and a create.
+moved {
+  from = proxmox_virtual_environment_vm.client
+  to   = proxmox_virtual_environment_vm.client[0]
 }

@@ -7,9 +7,14 @@ locals {
   br_edges = var.edges
 
   # --- Hub FQDN derived from hub_fqdn_prefix + base_domain. ---
-  # Shared by Firezone (server_url) and the platform gateway listener.
-  hub_fqdn      = "${var.hub_fqdn_prefix}.${var.base_domain}"
-  firezone_fqdn = local.hub_fqdn
+  # Used here for one thing only: the default portal name below (infra/ owns
+  # the hub record itself; the hub-ros endpoint host comes from infra's
+  # cloudflare_hub output).
+  hub_fqdn = "${var.hub_fqdn_prefix}.${var.base_domain}"
+  # Firezone portal name: the hub FQDN unless firezone_fqdn moves it (infra/
+  # then serves it as a CNAME to the hub record). This is also the host of
+  # Firezone's EXTERNAL_URL, i.e. the WireGuard endpoint it hands to clients.
+  firezone_fqdn = coalesce(var.firezone_fqdn, local.hub_fqdn)
 
   # --- Hub-ros tunnel facts (RouterOS <-> hub). subnet_cidr only. ---
   # Null when routeros_enabled=false (var.hub_ros may then be null); every
@@ -77,12 +82,14 @@ locals {
   # loopback-as-router-id contract as the hub border_router).
   edge_gw = { for k, e in var.edges : k => e.ospf_router_id_peer }
 
-  # --- ipt_server pinning_egress: one entry per edge + the local border. ---
+  # --- ipt_server pinning_egress: portal name -> role -> next-hop. ---
   # gw = edge next-hop (edge_gw); gw = border_router router-id for local egress.
-  pinning_egress = merge(
-    { for k, e in var.edges : k => { gw = local.edge_gw[k] } },
-    { border = { gw = var.border_router.router_id } },
-  )
+  # var.pinning_egress names the entries (production shape: russia = border);
+  # null derives one entry per edge key plus border.
+  pinning_egress_names = var.pinning_egress == null ? merge(
+    { for k in keys(var.edges) : k => k },
+    { border = "border" },
+  ) : var.pinning_egress
 
   # --- Route groups (roles): primary -> fallback. ---
   # A role is an edge key or "border". The default egress order follows
@@ -121,6 +128,8 @@ locals {
     local.edge_gw,
     { border = var.border_router.router_id },
   )
+
+  pinning_egress = { for name, role in local.pinning_egress_names : name => { gw = local.role_gw[role] } }
 
   # --- ipt_routes: role groups resolved to gateways for ipt_server. ---
   ipt_routes = [

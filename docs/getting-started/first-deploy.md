@@ -27,7 +27,8 @@ cp examples/mini-site/garuda/terraform.tfvars.example examples/mini-site/garuda/
 Replace every placeholder value. In `infra/`:
 
 - `proxmox` — endpoint, node, pool, datastore, bridge, image, gateway, DNS, and
-  the `hub` / `client` sizing.
+  the `hub` sizing; `client` (the optional test-client VM) only for a site
+  that wants one — a production site leaves it out.
 - `ssh_public_key_file`, `ssh_private_key_file`, `known_hosts_file` — absolute
   paths; `known_hosts_file` is appended by the infra unit's `ssh-keyscan`.
 - `host_mesh` — `hub_mesh_address`, `subnet` and `network_secret_file` (an

@@ -22,16 +22,19 @@ locals {
   edge_public_ipv4 = { for k, m in local.edge_modules : k => m.public_ipv4 }
 
   # Every host the controller SSHes to: the cluster nodes plus the (not
-  # bootstrapped) idle test client, so its host key is verified too.
+  # bootstrapped) idle test client, so its host key is verified too. The
+  # client entry exists only with a client VM (proxmox.client).
   keyscan_targets = merge(
     {
       hub = {
         host            = var.proxmox.hub.address
         host_generation = proxmox_virtual_environment_vm.hub.id
       }
+    },
+    var.proxmox.client == null ? {} : {
       client = {
         host            = var.proxmox.client.address
-        host_generation = proxmox_virtual_environment_vm.client.id
+        host_generation = proxmox_virtual_environment_vm.client[0].id
       }
     },
     {
@@ -43,6 +46,7 @@ locals {
   )
 
   # The cluster nodes: the hub is the k3s server (initial), every edge an agent.
+  # The test client (when present) is not a node.
   k3s_nodes = {
     for k, v in local.keyscan_targets : k => merge(v, {
       node_type = k == "hub" ? "initial" : "agent"
@@ -79,6 +83,17 @@ locals {
       node_type      = node.node_type
       extra_packages = node.extra_packages
     })
+  }
+
+  # The hub's data disk (proxmox.hub.data_disk_gb), formatted and mounted at
+  # the collection default /var/lib/rancher/k3s by infra.k3s.data_disk. The
+  # device is the by-id path of the disk serial: a virtio device name (vdb)
+  # depends on enumeration order. Empty without the input: no step, no module.
+  k3s_data_disk = var.proxmox.hub.data_disk_gb == null ? {} : {
+    hub = {
+      host_generation = local.k3s_nodes.hub.host_generation
+      vars            = { data_disk_device = "/dev/disk/by-id/virtio-garuda-data" }
+    }
   }
 }
 
@@ -157,4 +172,22 @@ module "k3s_host" {
   generation = each.value.host_generation
   # The host step's preflight and firewall roles take the node type too.
   vars = local.k3s_host_vars[each.key]
+}
+
+# The hub's data disk: infra.k3s.data_disk after the host step and before the
+# mesh and k3s (the collection's order): the role refuses a non-empty unmounted
+# /var/lib/rancher/k3s, so it must run before k3s writes anything there. The
+# mount point and filesystem type are the collection defaults.
+module "k3s_data_disk" {
+  # renovate: datasource=gitlab-tags depName=garuda/ansible-role
+  source     = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
+  for_each   = local.k3s_data_disk
+  depends_on = [module.k3s_host]
+
+  collection = local.k3s_collection
+  playbook   = "infra.k3s.data_disk"
+  hosts      = { (each.key) = local.k3s_hosts[each.key] }
+  limit      = [each.key]
+  generation = each.value.host_generation
+  vars       = each.value.vars
 }

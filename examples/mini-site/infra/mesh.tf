@@ -65,7 +65,7 @@ locals {
   # no network policy.
   hub_config = {
     "advertise-address"      = local.mesh.hub_ip
-    "tls-san"                = ["${var.hub_fqdn_prefix}.${var.base_domain}", var.proxmox.hub.address, local.mesh.hub_ip]
+    "tls-san"                = [local.hub_fqdn, var.proxmox.hub.address, local.mesh.hub_ip]
     "flannel-backend"        = "none"
     "disable-network-policy" = true
   }
@@ -87,9 +87,11 @@ locals {
 # collection orders k3s.service and k3s-agent.service after easytier.service).
 module "easytier" {
   # renovate: datasource=gitlab-tags depName=garuda/ansible-role
-  source     = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
-  for_each   = local.mesh_nodes
-  depends_on = [module.k3s_host]
+  source   = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
+  for_each = local.mesh_nodes
+  # The hub's data disk (when configured) is mounted before anything that
+  # runs k3s on the hub: the chain easytier -> k3s_hub carries it forward.
+  depends_on = [module.k3s_host, module.k3s_data_disk]
 
   collection = local.easytier_collection
   playbook   = "infra.easytier.mesh"
@@ -116,9 +118,11 @@ module "easytier" {
 # and fail the apply on a fresh site.
 module "k3s_hub" {
   # renovate: datasource=gitlab-tags depName=garuda/ansible-role
-  source     = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
-  for_each   = { hub = local.mesh_nodes.hub }
-  depends_on = [module.easytier]
+  source   = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
+  for_each = { hub = local.mesh_nodes.hub }
+  # Direct, not only through the easytier chain: k3s must never write below
+  # /var/lib/rancher/k3s before the data disk (when configured) is mounted.
+  depends_on = [module.easytier, module.k3s_data_disk]
 
   collection = local.k3s_collection
   playbook   = "infra.k3s.k3s"

@@ -30,7 +30,9 @@ Defaults reproduce the cloud plan. A local stand can turn pieces off:
 |---|---|---|
 | `routeros_enabled` | `true` | `false` drops the hub-ros tunnel, RouterOS NAT/route; `routeros*`, `hub_ros` and `routeros_lan_gateway` may then be null. Use only for stands without RouterOS objects in state. |
 | `firezone_oidc_enabled` | `true` | `false` configures no OIDC provider; the Google client id/secret may be null. |
+| `firezone_fqdn` | `null` | DNS name the Firezone portal is served on instead of the hub FQDN (`hub_fqdn_prefix.base_domain`): Firezone `EXTERNAL_URL`/HTTPRoute host and the platform Gateway listener, whose cert-manager Certificate is issued for it. Pass the same value to `infra/`, which creates the CNAME to the hub record. WireGuard clients dial this name (it is the host of Firezone's client `Endpoint`). See "Firezone portal name" below. |
 | `ipt_route_groups` | `null` | List of `{ egress = [edge key or "border"], rules = [...] }` replacing the built-in routing; effective roles are exposed as output `ipt_route_groups_egress`. |
+| `pinning_egress` | `null` | Portal names of the pinning egresses, name → role (`{ usa = "usa", mexico = "mexico", yandex = "yandex", russia = "border" }`); a role is an edge key or `"border"`. `null` derives one entry per edge key plus `border`; `{}` is refused (it would disable pinning). Any change restarts ipt-server and drops all pins. See "Pinning names" below. |
 | `cert_manager_solver`, `cert_manager_rfc2136`, `cert_manager_acme_ca_bundle`, `cert_manager_extra_args` | `http01`, `null`, `null`, `[]` | RFC 2136 DNS-01 solver, ACME CA bundle and controller args (see `modules/cert_manager`). |
 | `host_lans` | `{}` | RFC 1918 LANs behind a node host, keyed by `hub` or an edge key: that node's border-router gets a static route, redistributes it into OSPF and holds `host_lan_alias`; the node gets a return route for `firezone_client_subnet` (see `examples/local-stand`). |
 | `host_lan_alias` | `"169.254.1.1"` | Next hop of the node's return route, deliberately outside `border_subnet`. Avoid on Calico clusters, where this address is the pod gateway. |
@@ -41,6 +43,79 @@ Defaults reproduce the cloud plan. A local stand can turn pieces off:
 
 The gated resources use `count`; `moved` blocks in `main.tf` keep their state
 addresses (`x` to `x[0]`) so default plans show no destroy/create.
+
+## Firezone portal name (`firezone_fqdn`)
+
+The portal runs on `local.firezone_fqdn = coalesce(var.firezone_fqdn, local.hub_fqdn)`:
+the hub FQDN (`hub_fqdn_prefix.base_domain`) unless `firezone_fqdn` is set.
+One value feeds both the Firezone workload (`server_fqdn`: `EXTERNAL_URL` and
+the HTTPRoute host) and the platform Gateway listener `hub` (cert secret
+`hub-tls`), so the certificate is always issued for the name the route
+answers on.
+
+Set the **same** `firezone_fqdn` in `infra/` too (one flat inputs YAML): that
+unit creates the CNAME to the hub record and refuses a name outside the
+Cloudflare zone or equal to an edge FQDN. The hub FQDN keeps serving the
+k3s API and the hub-ros WireGuard endpoint.
+
+**WireGuard clients dial the portal name.** Firezone (0.7.36, chart v5.0.3)
+builds each client config's `Endpoint` as `<host of EXTERNAL_URL>:<WIREGUARD_PORT>`
+and, at first boot, stores that value in its database as the default client
+endpoint (Settings → Client Defaults → Endpoint; the chart sets no
+`DEFAULT_CLIENT_ENDPOINT` override, so the database value wins). With
+`firezone_fqdn` set every client therefore dials the portal name — which is
+why the CNAME must be unproxied — and **renaming `firezone_fqdn` changes
+neither the client configs already issued nor the endpoint Firezone
+stored**: existing clients keep dialling the old name, new ones get the
+old name too, until the stored default is updated in Firezone and each
+client config is re-imported. A site migrated by restoring an old Firezone
+database keeps the old endpoint the same way. The cutover procedure in
+`../infra/README.md` ("Cutover to an existing portal record") therefore
+keeps the old record until the clients have moved.
+
+Changing `firezone_fqdn` on a live site replaces the Gateway listener
+hostname: cert-manager issues a new certificate (`hub-tls`) and the portal
+is briefly unavailable until it is ready. Firezone's OIDC redirect URI
+(`https://<portal name>/auth/oidc/google/callback`) follows the name too:
+every name the site uses — staging and final — must be an authorised
+redirect URI of the Google OIDC client. The portal DNS record is replaced
+in `infra/` (the provider recreates it on a `name` change) and a final
+name that already exists in the zone is adopted there — `state rm` the
+staging instance first, an import block never displaces an instance
+already in state (see `../infra/README.md`, "Cutover to an existing
+portal record").
+
+## Pinning names (`pinning_egress`)
+
+The self-service portal of ipt-server lists the keys of `pinning_egress`; a
+user picks one and their traffic leaves through that entry's next-hop. By
+default the unit derives one entry per edge key plus `border` (the hub's
+local border-router), so the portal shows node names. `pinning_egress` names
+the entries the way users know them — the production shape:
+
+```hcl
+pinning_egress = {
+  usa    = "usa"     # the edge keyed usa: gw = edges.usa.ospf_router_id_peer
+  mexico = "mexico"
+  yandex = "yandex"
+  russia = "border"  # the hub border-router: gw = border_router.router_id
+}
+```
+
+Each value is a role (`edges` key or `"border"`) and resolves to the same
+next-hop `ipt_route_groups` use; the names replace the derived keys, nothing
+is added. A name must match `^[a-z0-9_-]+$` and must not be `auto` — the rule
+the ipt-server image applies at pod start, enforced at plan time here — and
+`{}` is refused: ipt-server reads an empty map as "pinning off" while the
+plan would stay green. `null` keeps the derived catalog. A role whose
+border-router is gone fails the plan.
+
+**Any change to `pinning_egress` restarts ipt-server and drops every pin.**
+ipt-server keeps the pins in memory only, and the map reaches it through
+its env ConfigMap, whose checksum is a pod annotation — so a rename, a new
+or dropped entry or another role all roll the pod. Those clients follow the
+routing policy until they pick an egress again; a name that is gone cannot
+be picked. Plan the change for a quiet moment.
 
 ## One cluster (`one_cluster`, `infra_mesh`)
 
@@ -152,11 +227,14 @@ Node precondition: infra.k3s `v1.0.1` (`infra/` chains its host and k3s playbook
 through ansible-role `v1.0.1`), or legacy k3s-bootstrap `v0.3.2` or newer — the
 runc AppArmor attachment fix is required on Ubuntu kernels `7.0.0-41` and
 later, or the Postgres instance never becomes ready.
-The database lives only on the hub's `local-path-retain` volume; keep that volume on a
-backed-up data disk where the site has one (k3s `default-local-storage-path` for the hub in the
-infra unit's `k3s_config`; this example's `infra/` does not, `examples/local-stand/infra/main.tf`
-shows the hub-only form). After a VM rebuild re-attach the old directory by hand: firezone
-runbook section 9 ("Re-attach the old volume after a VM rebuild"). Object-store backups were
+The database lives only on the hub's `local-path-retain` volume. That volume
+is a directory under `/var/lib/rancher/k3s`, so with `proxmox.hub.data_disk_gb`
+set in `infra/` it is already on the backed-up disk that unit mounts there
+before k3s starts — local-path and CNPG need no setting of their own
+(`../infra/README.md`, "Hub data disk"). Without a data disk the volume sits on
+the hub's boot disk and dies with the VM. After a VM rebuild re-attach the
+old directory by hand: firezone runbook section 9 ("Re-attach the old volume
+after a VM rebuild"). Object-store backups were
 removed as unused (history at garuda-internal `b12124c4`); re-add them as a separate task when
 needed.
 `firezone_encryption_secrets` supplies only application encryption/signing keys,

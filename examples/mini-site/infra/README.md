@@ -1,8 +1,9 @@
 # mini-site / infra
 
 This Terragrunt unit provisions infrastructure and exports the connection facts
-that the `garuda/` unit consumes: a hub and an idle test-client VM on Proxmox VE,
-edge VMs on GCP or Yandex Cloud, **one k3s cluster over an EasyTier host mesh**
+that the `garuda/` unit consumes: a hub VM on Proxmox VE (and, optionally, an
+idle test-client VM), edge VMs on GCP or Yandex Cloud, **one k3s cluster over an
+EasyTier host mesh**
 with the [infra.k3s collection](https://github.com/garuda-tunnel/k3s-bootstrap)
 and the [infra.easytier collection](https://github.com/garuda-tunnel/easytier)
 (hub = k3s server, edges = agents), and the stand's Cloudflare DNS records.
@@ -15,10 +16,11 @@ clusters are two terraform roots.
 
 ## Responsibilities
 
-- Provision the hub and client VMs on Proxmox (`bpg/proxmox`, native
-  cloud-init `initialization` only — no snippets, no custom user-data; there
-  is no SSH to the node). The Ubuntu cloud image is a one-time stand
-  preparation outside Terraform; pass its volid as `proxmox.image_file_id`.
+- Provision the hub VM on Proxmox (`bpg/proxmox`, native cloud-init
+  `initialization` only — no snippets, no custom user-data; there is no SSH to
+  the node), and the optional test-client VM beside it (see "Test client"
+  below). The Ubuntu cloud image is a one-time stand preparation outside
+  Terraform; pass its volid as `proxmox.image_file_id`.
 - Provision the edge VMs on GCP (`modules/gcp_compute_host`) or on Yandex
   Cloud (`modules/yc_compute_host`), chosen per edge by `edges[*].cloud`.
 - Prepare every node with `module.k3s_host` (ansible-role v1.0.1, infra.k3s
@@ -26,6 +28,9 @@ clusters are two terraform roots.
   ships none). Host keys are trust-on-first-use: a `terraform_data` per host
   runs `ssh-keyscan` into `var.known_hosts_file` (bounded retry, then a clear
   failure). The runner has no outputs or destroy action.
+- With `proxmox.hub.data_disk_gb` set: give the hub a second, backed-up disk
+  and mount the k3s data directory on it with `module.k3s_data_disk`
+  (`infra.k3s.data_disk`) between the host step and the mesh (see below).
 - Bring up the host mesh with `module.easytier` (infra.easytier v1.0.0): every
   node gets `mesh0` with its `mesh_address`; peers are the other nodes' public
   addresses (the hub's Proxmox address, the edges' public IPv4 — whatever
@@ -40,7 +45,9 @@ clusters are two terraform roots.
   Kube-OVN. The managed node firewall trusts `cluster_cidrs`, the Kube-OVN join
   CIDR `100.64.0.0/16` and the mesh subnet.
 - Register DNS records for the hub and the edges via the
-  `cloudflare_*` outputs — every record name lives under `var.base_domain`.
+  `cloudflare_*` outputs — both under `var.base_domain`; optionally the
+  Firezone portal CNAME (`firezone_fqdn`, any name inside the Cloudflare
+  zone, see below).
 - Bootstrap RouterOS tunnel parameters (gated by `routeros_enabled`).
 
 ## Outputs consumed by garuda/
@@ -49,10 +56,11 @@ clusters are two terraform roots.
 |-------------------------|-------------------------|-----------------------------------------------|
 | `connection_data_hub`   | `connection_data` object | not read by `garuda/` (its input of that name is optional and unread; garuda-tunnel connects to the one cluster through the hub by its own config): operator SSH into the hub node |
 | `connection_data_edges` | map of `connection_data` | not read by `garuda/` (the edges are k3s agents of the one cluster): operator SSH into an edge node, `tofu output -json connection_data_edges` |
-| `connection_data_client`| `connection_data` object | test client (`user = "ubuntu"`; the client is not bootstrapped) |
+| `connection_data_client`| `connection_data` object or `null` | test client (`user = "ubuntu"`; the client is not bootstrapped); `null` when `proxmox.client` is not set |
 | `mesh`                  | mesh object             | `garuda/`'s `infra_mesh`: checked against its `one_cluster` inputs |
 | `cloudflare_hub`        | DNS record object       | `garuda/`'s `cloudflare_hub` (hub DNS facts)  |
 | `cloudflare_edges`      | map of DNS record objects | edge DNS facts (not read by `garuda/`)      |
+| `cloudflare_portal`     | DNS record object or `null` | the Firezone portal CNAME when `firezone_fqdn` is set (not read by `garuda/`; informational) |
 | `routeros`              | RouterOS bootstrap object (null when `routeros_enabled = false`) | `wireguard/routeros` module |
 
 All `connection_data_*` bundles carry the stand private key **by path**
@@ -64,6 +72,38 @@ crosses the unit boundary (C7).
 underlay_ip, underlay_interface } } }`, one `nodes` entry per cluster node
 (`hub` and every edge slug). `underlay_interface` follows the cloud: `eth0`
 on the Proxmox hub, `ens4` on a GCP edge, `eth0` on a YC edge.
+
+## Test client (`proxmox.client`, optional)
+
+The test client is an idle, egress-only VM on the Proxmox node: no firewall
+rules, no NAT, sshd with key-only login as its only listener, not bootstrapped
+with k3s. It exists so an operator can check the site from the inside as a
+plain user. **A production site has no test client**: leave `client` out of
+`proxmox` (or set it to `null`).
+
+```yaml
+proxmox:
+  client:            # optional: omit (or null) for a site without a test client
+    address: 203.0.113.185
+    cores: 1
+    memory_mb: 2048
+    disk_gb: 20
+```
+
+Without a client the unit plans no client VM, no `terraform_data.known_hosts["client"]`
+keyscan entry and `connection_data_client = null`. The hub and the edges lose
+nothing: their keyscan entries, host step and connection bundles are unchanged.
+
+**Upgrading a site that has the client** (every site created before the input
+became optional): keep `proxmox.client` set as before. The resource address
+changed to `proxmox_virtual_environment_vm.client[0]`; a `moved` block adopts
+the existing VM at the new address (its keyscan entry keeps its address), so the
+plan holds no create or destroy for them. Check the plan before applying: it must not list
+`client[0]` under "must be replaced".
+
+**Removing the client from a site** (`client = null` or omitted against a state
+that holds one) destroys the VM and its keyscan entry on purpose — nothing
+else. Do it in a quiet moment and read the plan: exactly two resources go.
 
 ## Edge clouds
 
@@ -144,6 +184,267 @@ state outputs.
   `host_mesh.port` UDP to the hub.
 - The mesh MTU leaves 1280 for pods (`pod_mtu <= mtu - 100` in garuda).
 
+## Firezone portal name (`firezone_fqdn`)
+
+By default the Firezone portal is served on the hub FQDN
+(`hub_fqdn_prefix.base_domain`), the same record as the k3s API and the
+hub-ros WireGuard endpoint. To serve it on its own name, set the same
+`firezone_fqdn` in **both** units (one flat inputs YAML, one key):
+
+```yaml
+firezone_fqdn: vpn.example.net
+```
+
+- The name must lie inside the Cloudflare zone `cloudflare.zone_name` —
+  the zone itself or a name below it; a name outside it, or one equal to an
+  edge FQDN (`<edges[*].fqdn_prefix>.<base_domain>`, an A record this unit
+  owns), fails the plan (this unit owns no records elsewhere).
+- This unit creates `cloudflare_record.portal`: an **unproxied CNAME** to the
+  hub record with **TTL 60**, so a cutover to the hub address is one record
+  change that propagates within a minute.
+- A `firezone_fqdn` equal to the hub FQDN plans no record (a CNAME to itself
+  is a loop); the output `cloudflare_portal` is then `null`, as with the
+  input unset.
+- The `garuda/` unit takes the same value: Firezone serves the portal on it
+  (`EXTERNAL_URL`, HTTPRoute host) and the platform Gateway issues its
+  certificate for it.
+
+**WireGuard clients dial this name.** Firezone builds every client config's
+`Endpoint` as `<host of EXTERNAL_URL>:<WIREGUARD_PORT>` — the portal name —
+and on first boot it stores that value as the default client endpoint in its
+database (Settings → Client Defaults → Endpoint; the chart sets no
+`DEFAULT_CLIENT_ENDPOINT` env override, so the database value is what is
+served). Devices use that default unless one was given an endpoint of its
+own (`use_default_endpoint`, on by default). So with `firezone_fqdn` set,
+clients hand out the portal name, which is why the CNAME must stay
+**unproxied**: the handshake has to reach the hub address, never
+Cloudflare's edge. Without `firezone_fqdn` the same holds for the hub FQDN.
+
+Consequences on a live site:
+
+- **Renaming `firezone_fqdn` changes neither the client configs already
+  issued nor the endpoint Firezone stored.** They keep dialling the old name
+  until each client is re-imported, and the stored default must be updated
+  in Firezone (Settings → Client Defaults → Endpoint) for new configs to get the new
+  name. Keep the old DNS record until every client has moved — see the
+  cutover procedure below.
+- **A site migrated by restoring an old Firezone database keeps the old
+  endpoint**: the stored value comes from the donor's `EXTERNAL_URL` host,
+  not from this unit's input. Update it in Firezone after the restore.
+- **Firezone's OIDC redirect URI follows the portal name.** The firezone
+  chart's `oidc-reconcile` sidecar stores
+  `https://<portal name>/auth/oidc/google/callback` in the provider config
+  (Firezone would otherwise derive the same path with a trailing slash from
+  its own `EXTERNAL_URL`). Every portal name a site uses — the staging name
+  and the final one — must be an authorised redirect URI of the Google OIDC
+  client, or the sign-in fails on that name. Add the final URI before the
+  cutover apply and keep the staging one until the rollback window closes.
+
+**Changing `firezone_fqdn` on a live site** replaces the portal record (`name`
+and `type` force a new record in the cloudflare provider: delete, then
+create — a short DNS gap) and reissues the certificate (the Gateway listener
+hostname changes), so expect a brief portal outage. WireGuard clients are
+not affected by the apply itself — they dial the name Firezone gave them,
+which is why the old record must survive the rename (above). The record
+itself is only ever adopted or retargeted — see the cutover procedure below
+before the first apply that sets it on a site whose final name already
+exists.
+
+### Cutover to an existing portal record
+
+The final portal name usually already exists in Cloudflare — created by
+hand, by the site's previous stack, or kept from an earlier staging name.
+Two rules make the adoption safe:
+
+- **Never two stacks owning one record.** The donor stack must forget the
+  record first; otherwise both apply it.
+- **One Terraform address, one object.** An `import` block only fills an
+  address that is *empty* in state. OpenTofu 1.13 does not refuse an import
+  onto an address that already holds an instance: the block is silently
+  ignored and the plan updates the instance already in state toward the new
+  configuration — i.e. it would retarget your **staging** record and never
+  touch the final one. Hence step 2 below.
+
+Starting point: the site runs with a staging `firezone_fqdn`, so
+`cloudflare_record.portal[0]` holds the staging record in this unit's
+state; the final name is owned elsewhere.
+
+1. **Donor stack:** `tofu state rm 'cloudflare_record.<its address>'` (or
+   the equivalent in that stack). Nothing changes in Cloudflare.
+2. **This unit:** `tofu state rm 'cloudflare_record.portal[0]'`. The staging
+   record stays in Cloudflare, owned by nobody: that is wanted, the clients
+   still dial it (see "WireGuard clients dial this name"). Delete it only
+   after every client config has been re-imported with the final endpoint
+   and Firezone's stored default client endpoint has been updated (Settings
+   → Client Defaults → Endpoint).
+3. In `cloudflare.tf`, next to the resource, for one apply:
+
+   ```hcl
+   import {
+     to = cloudflare_record.portal[0]
+     # Cloudflare record id: dashboard, or
+     # `curl .../zones/<zone_id>/dns_records?name=vpn.example.net`
+     id = "<zone_id>/<record_id>"
+   }
+   ```
+
+   and set `firezone_fqdn: vpn.example.net` in the inputs YAML.
+4. `terragrunt apply` (both units: `garuda/` reissues the certificate for the
+   new name). Remove the `import` block afterwards — leaving it in place is
+   harmless (`No changes`) but there is no reason to keep it.
+5. In Firezone: Settings → Client Defaults, field Endpoint → set it
+   to `vpn.example.net:<WIREGUARD_PORT>`, then re-import the client configs.
+   `https://vpn.example.net/auth/oidc/google/callback` must already be an
+   authorised redirect URI of the Google OIDC client (added before step 4).
+
+**What the apply does to the adopted record** depends on what it is:
+
+- Already a **CNAME of the same name**: updated in place to the target, TTL
+  60 and unproxied (`content`, `ttl`, `proxied` are in-place updates).
+- Any other type (**A**, **AAAA**, **TXT**…): `type` forces replacement —
+  delete, then create. A short DNS gap on the portal name; WireGuard clients
+  dialling this name cannot connect for that minute. Retarget it to a CNAME
+  out of band first if the gap is not acceptable.
+
+**Rollback** (the final name did not work; back to the staging name), each
+step in this order:
+
+1. **This unit:** `tofu state rm 'cloudflare_record.portal[0]'` — the final
+   record leaves this state (it stays in Cloudflare, untouched).
+2. **Donor stack:** put the final record back under its original address
+   with its own one-apply `import` block (`id = "<zone_id>/<record_id>"`,
+   the same id as in step 3 above), then remove the block. Until this is
+   done the record is owned by nobody — do not leave it so.
+3. **This unit:** restore `firezone_fqdn: <staging name>` in the inputs
+   YAML and apply both units. `cloudflare_record.portal[0]` is created anew
+   unless the staging record still exists in Cloudflare (step 2 of the
+   cutover left it there): then import it the same way (`import` block,
+   one apply) so the staging name is never deleted and recreated.
+4. In Firezone set the default client endpoint back to the staging name and
+   re-import the client configs that were moved to the final name.
+
+## Hub data disk (`proxmox.hub.data_disk_gb`)
+
+A production hub keeps the CloudNativePG database on this disk: k3s's
+local-path provisioner stores the cluster's volumes under
+`/var/lib/rancher/k3s/storage`, so whatever holds `/var/lib/rancher/k3s`
+holds the database. Without the input everything stays on the boot disk
+(`scsi0`). Both disks are included in the Proxmox backup (the provider's
+`backup` defaults to true and vzdump backs up the whole VM); the data disk
+sets `backup = true` explicitly.
+
+```yaml
+proxmox:
+  hub:
+    data_disk_gb: 50   # optional, integer GiB >= 1
+    protection: true   # required with data_disk_gb; optional otherwise (default false)
+```
+
+With `data_disk_gb` set:
+
+- The hub VM gets a second disk: `virtio1`, **serial `garuda-data`**, on the
+  same datastore as the boot disk, `backup = true` so the Proxmox backup job
+  of that datastore includes it. The Proxmox backup (vzdump) captures the disk
+  as part of the VM; there is no file-level or database-level backup here —
+  a restore is a VM restore. Schedule the backup job on the Proxmox side.
+- `module.k3s_data_disk["hub"]` runs `infra.k3s.data_disk` on the hub only:
+  it formats the **empty** disk ext4 and mounts it by UUID at
+  `/var/lib/rancher/k3s` (fstab `nofail`, 30 s device wait) with a systemd
+  drop-in that makes the k3s units wait for the mount. The device is addressed
+  by the serial, `/dev/disk/by-id/virtio-garuda-data` — a virtio device name
+  (`vdb`) depends on enumeration order. The step runs after
+  `module.k3s_host` and before `module.easytier` and, directly,
+  `module.k3s_hub`, so k3s never starts on the root disk's empty directory.
+- The role **never overwrites**: a disk with a filesystem or a partition
+  table is left as is (an existing ext4 of the right type is mounted), and an
+  unmounted, non-empty `/var/lib/rancher/k3s` makes the play fail instead of
+  hiding data under the mount. Moving existing data onto the disk is the
+  operator's job.
+
+**The disk dies with the VM.** The data disk is a `disk` block of the hub
+VM resource, not a standalone volume. Any plan that **replaces** the hub VM
+(a changed `name`, `node_name`, boot disk import, …), a **destroy** of the
+unit, or **unsetting `data_disk_gb`** deletes the data disk together with
+the database on it: the provider's default
+`delete_unreferenced_disks_on_destroy = true` removes it, and on the next
+apply the role finds a fresh empty disk and formats it. **The only recovery
+is the Proxmox backup** of the VM. For that reason a data disk requires
+`protection = true` — the plan refuses `data_disk_gb` without it.
+
+**Grow-only.** Raising `data_disk_gb` resizes the disk in place (the hub VM
+is updated, not replaced — the data disk step is bound to the VM, not to its
+size, so it does not re-run). The role does not grow the filesystem on a
+re-run: after the apply, run `resize2fs /dev/disk/by-id/virtio-garuda-data`
+on the hub (ext4 online; the filesystem spans the whole device, no partition
+to grow). Lowering `data_disk_gb` fails at the provider: Proxmox cannot
+shrink a disk. Take a Proxmox backup before the first apply that sets the
+input on a running hub.
+
+**Enabling it on a running hub.** The hub already has data under
+`/var/lib/rancher/k3s` (k3s state, local-path volumes), so the data disk
+play would refuse the non-empty mount point. Stop k3s on the hub, move the
+directory aside, apply, then move the data back under the mount and restart
+k3s. Plan a maintenance window: the cluster API is on the hub.
+
+**Protection (`proxmox.hub.protection`).** Sets the Proxmox VM protection
+flag: the UI and API refuse to remove the VM or delete its disks while it
+is set. Optional (default `false`) for a hub without a data disk — set it
+on any hub that must not be lost to a stray click; **required `true` with
+`data_disk_gb`**.
+
+What the flag really does on a bad plan — read this before trusting it:
+
+- **A replacing or destroying apply first hard-stops the hub, then fails.**
+  The hub VM is `stop_on_destroy = true`, and the provider stops a VM
+  before it deletes it (bpg/proxmox `vmDelete`: stop, then `DeleteVM`). The
+  stop succeeds; the delete is what Proxmox refuses. So the data survives,
+  but **the service is down** — the whole site (k3s API, Firezone,
+  ipt-server) until someone runs `qm start <vmid>` on the Proxmox node, and
+  the failed apply leaves the hub stopped and still in state.
+- **Never apply such a plan.** The flag is the last line of defence, not
+  the procedure. A hub VM showing `must be replaced` with a data disk
+  configured is exactly the plan to cancel and read again.
+- **Clearing the flag is a Proxmox UI/API action.** With `data_disk_gb` set
+  the plan refuses `protection = false` (the validation below), so the only
+  way to lift it is the Proxmox UI (VM → Options → Protection) or
+  `qm set <vmid> --protection 0`. Do that only for a deliberate replace,
+  destroy or removal of the data disk — **take a Proxmox backup first** —
+  and expect the next plan to show the flag as drift until the disk is
+  gone or the flag is set back in the inputs.
+
+## RouterOS bootstrap (`routeros_enabled`)
+
+`routeros-bootstrap.tf` is for a **fresh** RouterOS: it creates the
+interface list `LAN` and sets its DNS servers —
+primitives a site's previous stack may already have shaped differently.
+**A site whose RouterOS already exists (a migration) must not run it**:
+this unit has no import for those two objects, so on an existing router
+the plan either fights over the `LAN` list (already present, with its own
+members and comment) or fails, and `routeros_ip_dns` overwrites the
+router's resolvers with the two above.
+
+Both units read the same `routeros_enabled` key, and `garuda/` needs it
+`true` to deploy the hub-ros tunnel, so the flag cannot simply be set
+`false` in the shared inputs. Override it **for the infra unit only** in
+the site's `infra/terragrunt.hcl` — the committed one only sets
+`sources_prefix`; the site wrapper adds the flag to the same `inputs`
+block, next to how it already passes its inputs YAML:
+
+```hcl
+# infra/terragrunt.hcl of the site wrapper
+inputs = {
+  sources_prefix    = get_env("SOURCES_PREFIX", "https://github.com/garuda-tunnel")
+  routeros_enabled  = false # RouterOS exists: no LAN list / DNS bootstrap
+  # ...the site's inputs.tfvars.yaml, however the wrapper already passes it
+}
+```
+
+With `routeros_enabled = false` this unit plans no `routeros_*` resource
+and outputs `routeros = null`; the `routeros` and `routeros_password`
+inputs may stay set (they are only required when the flag is true).
+`garuda/` keeps `routeros_enabled = true` from the shared inputs and
+deploys the tunnel against the existing device.
+
 ## Controller prerequisites
 
 - OpenTofu (or Terragrunt around it)
@@ -191,7 +492,7 @@ terragrunt destroy
   host_generation changes only, so moving the file does not rescan. If you move
   it, replace the scan resources explicitly —
   `terragrunt apply -replace='terraform_data.known_hosts["hub"]'`, and the same
-  for `client` and each edge slug — to populate the new file.
+  for `client` (when the site has one) and each edge slug — to populate the new file.
 - `ssh_public_key_file` must exist at plan time (it is read to seed the VMs);
   keep the matching private key under umask 077 outside VCS. The runner receives
   an absolute, tilde-expanded `ssh_private_key_file`; connection outputs retain

@@ -318,7 +318,7 @@ run "vms_in_pool" {
   }
 
   assert {
-    condition     = proxmox_virtual_environment_vm.client.pool_id == var.proxmox.pool_id
+    condition     = proxmox_virtual_environment_vm.client[0].pool_id == var.proxmox.pool_id
     error_message = "client VM must live in var.proxmox.pool_id"
   }
 
@@ -333,12 +333,12 @@ run "vms_in_pool" {
   }
 
   assert {
-    condition     = proxmox_virtual_environment_vm.client.agent[0].enabled == true && proxmox_virtual_environment_vm.client.agent[0].timeout == "10s"
+    condition     = proxmox_virtual_environment_vm.client[0].agent[0].enabled == true && proxmox_virtual_environment_vm.client[0].agent[0].timeout == "10s"
     error_message = "client VM agent must be enabled with the 10s timeout"
   }
 
   assert {
-    condition     = proxmox_virtual_environment_vm.hub.stop_on_destroy == true && proxmox_virtual_environment_vm.client.stop_on_destroy == true
+    condition     = proxmox_virtual_environment_vm.hub.stop_on_destroy == true && proxmox_virtual_environment_vm.client[0].stop_on_destroy == true
     error_message = "both VMs must set stop_on_destroy"
   }
 }

@@ -22,6 +22,7 @@ HTTPRoute may attach to. Not garuda-specific.
 |---|---|
 | `gateway_name` | The rendered Gateway resource name (`platform-gateway`, owned by this module). |
 | `gateway_namespace` | The namespace containing the Gateway. Pass both into consumer HTTPRoute `parentRefs`. |
+| `hostnames` | The HTTPS listeners rendered on the Gateway, as given: `{name, hostname, cert_secret_name}` per entry. |
 
 ## Consumer integration
 

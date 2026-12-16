@@ -29,8 +29,8 @@ variable "sources_prefix" {
 variable "proxmox" {
   description = <<EOT
 Proxmox VE node, pool, storage, network and per-VM sizing for the hub and
-client VMs. The provider API token is never a variable: it comes from the
-PROXMOX_VE_API_TOKEN environment variable.
+the optional test client VM. The provider API token is never a variable: it
+comes from the PROXMOX_VE_API_TOKEN environment variable.
 EOT
   type = object({
     endpoint      = string
@@ -46,13 +46,25 @@ EOT
       cores     = number
       memory_mb = number
       disk_gb   = number
+      # Optional second disk (virtio1, serial garuda-data, included in the
+      # Proxmox backup) for the k3s data directory, i.e. the CNPG database.
+      data_disk_gb = optional(number)
+      # Proxmox protection flag: refuses remove-VM and remove-disk on the hub.
+      # Required (true) with data_disk_gb, see the validation below. A
+      # replacing or destroying apply first hard-stops the hub (stop_on_destroy)
+      # and then fails on the protected VM: the service stays down until
+      # `qm start`; clear the flag in the Proxmox UI to recover.
+      protection = optional(bool, false)
     })
-    client = object({
+    # Test client VM (optional): an idle, egress-only VM that is not
+    # bootstrapped with k3s. Null (default) provisions no client: a
+    # production site does not need one.
+    client = optional(object({
       address   = string
       cores     = number
       memory_mb = number
       disk_gb   = number
-    })
+    }))
   })
 
   validation {
@@ -61,7 +73,24 @@ EOT
   }
 
   validation {
-    condition     = can(cidrnetmask("${var.proxmox.hub.address}/32")) && can(cidrnetmask("${var.proxmox.client.address}/32"))
+    condition     = var.proxmox.hub.data_disk_gb == null || (var.proxmox.hub.data_disk_gb >= 1 && floor(var.proxmox.hub.data_disk_gb) == var.proxmox.hub.data_disk_gb)
+    error_message = "proxmox.hub.data_disk_gb must be null or a whole number of gigabytes of at least 1."
+  }
+
+  # The data disk is a disk of the hub VM: a plan that replaces the VM, a
+  # destroy, or unsetting data_disk_gb deletes it (the provider default
+  # delete_unreferenced_disks_on_destroy = true), and the data disk role then
+  # formats the fresh empty disk. Protection makes Proxmox refuse the removal,
+  # so such an apply fails instead of deleting the database — but only after
+  # vmDelete stopped the hub (stop_on_destroy = true): the hub stays off until
+  # `qm start`. Never apply such a plan; it is not a safety net to rely on.
+  validation {
+    condition     = var.proxmox.hub.data_disk_gb == null || var.proxmox.hub.protection
+    error_message = "proxmox.hub.protection must be true when proxmox.hub.data_disk_gb is set: without it a hub replacement or destroy deletes the data disk (the database); recovery is only the Proxmox backup."
+  }
+
+  validation {
+    condition     = can(cidrnetmask("${var.proxmox.hub.address}/32")) && (var.proxmox.client == null || can(cidrnetmask("${var.proxmox.client.address}/32")))
     error_message = "proxmox.hub.address and proxmox.client.address must be IPv4 addresses."
   }
 
@@ -402,6 +431,43 @@ variable "hub_fqdn_prefix" {
 }
 
 variable "base_domain" {
-  description = "Base DNS domain for this topology (e.g. example.net). Every Cloudflare record of this unit lives under it."
+  description = "Base DNS domain for this topology (e.g. example.net). The hub and edge records live under it; the optional portal record (firezone_fqdn) may be any name inside the Cloudflare zone."
   type        = string
+}
+
+# --- Firezone portal name (optional; the same key is read by garuda/) ---
+variable "firezone_fqdn" {
+  description = <<-EOT
+    DNS name the Firezone portal is served on, in the Cloudflare zone
+    cloudflare.zone_name (the zone itself or a name below it, never an
+    edge FQDN). Null (default) keeps the portal on the hub FQDN
+    (hub_fqdn_prefix.base_domain). A name that differs from the hub FQDN is
+    created here as an unproxied CNAME to the hub record (TTL 60), so the
+    portal can be moved to the hub at cutover by repointing one record.
+    Unproxied because WireGuard clients dial this name: Firezone hands them
+    the host of EXTERNAL_URL (the portal name) with WIREGUARD_PORT.
+  EOT
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.firezone_fqdn == null || can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$", var.firezone_fqdn)) && length(var.firezone_fqdn) <= 253
+    error_message = "firezone_fqdn must be a lowercase DNS name of at least two labels (letters, digits, hyphens; no trailing dot), at most 253 characters. The same rule as garuda/."
+  }
+
+  validation {
+    # The zone itself is allowed (a portal on the apex): equal, or one or more
+    # labels below it.
+    condition     = var.firezone_fqdn == null || var.firezone_fqdn == var.cloudflare.zone_name || endswith(var.firezone_fqdn, ".${var.cloudflare.zone_name}")
+    error_message = "firezone_fqdn must lie inside the Cloudflare zone cloudflare.zone_name (${var.cloudflare.zone_name}): this unit owns no records outside it."
+  }
+
+  validation {
+    # The hub FQDN plans no record (the hub A record serves the portal); an
+    # edge FQDN is an A record this unit owns, so a portal CNAME of that name
+    # would collide with it at apply.
+    condition     = var.firezone_fqdn == null || !contains([for e in values(var.edges) : "${e.fqdn_prefix}.${var.base_domain}"], var.firezone_fqdn)
+    error_message = "firezone_fqdn must not be an edge FQDN (<edges[*].fqdn_prefix>.<base_domain>): that name is the edge's own A record."
+  }
 }

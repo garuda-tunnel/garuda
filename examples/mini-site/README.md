@@ -30,7 +30,9 @@ roots. Deploy in order:
 1. **`infra/`** — Provisions compute, the host mesh, k3s, DNS, and RouterOS
    bootstrap resources. Exports: `connection_data_hub` (optional for
    `garuda/`, which does not read it), `connection_data_edges`,
-   `connection_data_client`, `cloudflare_hub`, `cloudflare_edges`, `mesh`,
+   `connection_data_client` (`null` without the optional test client),
+   `cloudflare_hub`, `cloudflare_edges`, `cloudflare_portal` (`null` unless
+   `firezone_fqdn` is set to a name of its own), `mesh`,
    `routeros`. See [`infra/README.md`](infra/README.md).
 
 2. **`garuda/`** — Consumes `infra/` outputs and deploys the workloads onto
