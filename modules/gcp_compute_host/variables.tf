@@ -106,6 +106,9 @@ connection_data.ssh_private_key is null — the caller connects with its own
 private key (by path) and no key content crosses the module boundary.
 When null (default), the module generates an ED25519 keypair and behaves
 exactly as before.
+
+Must be a single line. A trailing newline (as returned by file("*.pub"))
+is trimmed; an embedded line break is rejected.
 EOT
   type        = string
   default     = null
@@ -114,6 +117,13 @@ EOT
   validation {
     condition     = var.ssh_public_key == null || can(regex("^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp(256|384|521))@openssh\\.com)\\s\\S+", var.ssh_public_key))
     error_message = "ssh_public_key must be null or an OpenSSH public key line: 'ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256/384/521|sk-*@openssh.com <keydata> [comment]'."
+  }
+
+  # A trailing newline (what file("*.pub") returns) is trimmed in locals.tf;
+  # anything after it would become a second "user:key" line in metadata['ssh-keys'].
+  validation {
+    condition     = var.ssh_public_key == null || !can(regex("[\r\n]", trimspace(var.ssh_public_key)))
+    error_message = "ssh_public_key must be a single line: an embedded line break would add extra entries to metadata['ssh-keys']."
   }
 }
 
@@ -135,6 +145,8 @@ declare intent. null is not allowed.
 Format: "username:keytype keydata [comment]" — exactly what GCP expects.
 The comment in the public key is informational only; the user prefix
 before the first colon determines which Linux user the key is written for.
+Each entry must be a single line: a trailing newline (as returned by
+file("*.pub")) is trimmed, an embedded line break is rejected.
 EOT
   type        = list(string)
   nullable    = false
@@ -148,6 +160,14 @@ EOT
       ))
     ])
     error_message = "Each ssh_keys entry must match 'username:keytype keydata [comment]' format. Username: 1-32 chars matching POSIX (start with letter or _); keytype: ssh-rsa, ssh-ed25519, ecdsa-sha2-nistp256/384/521, or sk-*@openssh.com."
+  }
+
+  # A trailing newline (what "user:${file("*.pub")}" yields) is trimmed in
+  # locals.tf; anything after it would become a second "user:key" line in
+  # metadata['ssh-keys'].
+  validation {
+    condition     = alltrue([for k in var.ssh_keys : !can(regex("[\r\n]", trimspace(k)))])
+    error_message = "Each ssh_keys entry must be a single line: an embedded line break would add extra entries to metadata['ssh-keys']."
   }
 }
 

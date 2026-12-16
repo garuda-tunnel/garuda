@@ -17,14 +17,15 @@ locals {
   # SSH keys: single channel through metadata["ssh-keys"].
   # The deploy user (var.ssh_user) gets the caller-supplied ssh_public_key
   # when set, otherwise the module-generated keypair. Operator/extra keys
-  # in var.ssh_keys are appended verbatim. The cloud guest agent
+  # in var.ssh_keys are appended with surrounding whitespace trimmed (entries
+  # built as "user:${file("*.pub")}" end in a newline). The cloud guest agent
   # (yandex-cloud-guest-agent on *-oslogin images) reads metadata and
   # writes per-user authorized_keys files live — no cloud-init users
   # block, no per-boot script, no reboot needed for rotation.
   managed_public_key = var.ssh_public_key != null ? trimspace(var.ssh_public_key) : trimspace(one(tls_private_key.admin[*].public_key_openssh))
 
   ssh_keys_metadata = join("\n", concat(
-    var.ssh_keys,
+    [for k in var.ssh_keys : trimspace(k)],
     ["${var.ssh_user}:${local.managed_public_key}"],
   ))
 

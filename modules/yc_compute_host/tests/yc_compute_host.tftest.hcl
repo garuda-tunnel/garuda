@@ -375,6 +375,66 @@ run "contract_ssh_keys_validation_rejects_bad_keytype" {
   expect_failures = [var.ssh_keys]
 }
 
+# Validates: Each ssh_keys entry must be a single line.
+# Code: variables.tf::ssh_keys (validation)
+# Assertion: An entry with an embedded newline fails variable validation.
+# Method: Plan with a two-line entry (a valid line followed by an extra
+#   "user:key" line) and expect the variable failure.
+run "contract_ssh_keys_validation_rejects_embedded_newline" {
+  command = plan
+
+  variables {
+    ssh_keys = ["alice:ssh-ed25519 AAAAtestkeyalice alice@host\nroot:ssh-ed25519 AAAAevilkey evil@host"]
+  }
+
+  expect_failures = [var.ssh_keys]
+}
+
+# Validates: Each ssh_keys entry must be a single line — CR is a line break too.
+# Code: variables.tf::ssh_keys (validation)
+# Assertion: An entry containing a carriage return fails variable validation.
+# Method: Plan with a CR-separated entry and expect the variable failure.
+run "contract_ssh_keys_validation_rejects_carriage_return" {
+  command = plan
+
+  variables {
+    ssh_keys = ["alice:ssh-ed25519 AAAAtestkeyalice alice@host\rroot:ssh-ed25519 AAAAevilkey evil@host"]
+  }
+
+  expect_failures = [var.ssh_keys]
+}
+
+# Validates: A trailing newline on an ssh_keys entry is legitimate and trimmed.
+# Code: variables.tf::ssh_keys (validation), locals.tf::ssh_keys_metadata
+# Assertion: The shape "operator:${file("x.pub")}" (entry ends in "\n") passes
+#   validation, and metadata['ssh-keys'] holds the entry as exactly one line
+#   with no line break inside it. Rejecting it would break existing callers;
+#   passing it through verbatim would leave a blank line in the metadata.
+# Method: Plan with a trailing-newline entry; assert the plan is accepted and
+#   the landed line is intact.
+run "contract_ssh_keys_accepts_trailing_newline" {
+  command = plan
+
+  variables {
+    ssh_keys = ["alice:ssh-ed25519 AAAAtestkeyalice alice@host\n"]
+  }
+
+  assert {
+    condition     = !strcontains(output.test_ssh_keys_metadata, "\r")
+    error_message = "A trailing newline on an ssh_keys entry must be trimmed, not written into metadata['ssh-keys']."
+  }
+
+  assert {
+    condition     = length(regexall("\n", output.test_ssh_keys_metadata)) == 1
+    error_message = "metadata['ssh-keys'] must hold exactly two lines (entry + managed user): one separator, no blank line."
+  }
+
+  assert {
+    condition     = can(regex("(^|\\n)alice:ssh-ed25519 AAAAtestkeyalice alice@host\\n", output.test_ssh_keys_metadata))
+    error_message = "The trimmed entry must land in metadata['ssh-keys'] as its own line."
+  }
+}
+
 run "user_data_parts_default_empty_no_user_data_metadata" {
   command = plan
 

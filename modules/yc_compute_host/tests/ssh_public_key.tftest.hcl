@@ -101,3 +101,49 @@ run "reject_malformed_key" {
 
   expect_failures = [var.ssh_public_key]
 }
+
+# Validates: ssh_public_key must be a single line.
+# Code: variables.tf::ssh_public_key (validation), locals.tf::managed_public_key
+# Assertion: A key with an embedded newline followed by a second "user:key" line
+#   fails variable validation. The old regex was anchored only at the start, so
+#   such a value passed and injected the extra line into metadata['ssh-keys'].
+# Method: Plan with a two-line value and expect the variable failure.
+run "reject_embedded_newline_key" {
+  command = plan
+
+  variables {
+    ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexternalexternal stand@example.net\nroot:ssh-ed25519 AAAAevilkey evil@host"
+  }
+
+  expect_failures = [var.ssh_public_key]
+}
+
+# Validates: A trailing newline on ssh_public_key is legitimate and trimmed.
+# Code: variables.tf::ssh_public_key (validation), locals.tf::managed_public_key
+# Assertion: The value file("...pub") returns (ends in "\n") passes validation,
+#   and metadata['ssh-keys'] holds exactly one line for var.ssh_user with no
+#   line break inside it.
+# Method: Plan with a trailing-newline key; assert the plan is accepted and the
+#   metadata line is intact.
+run "accepts_trailing_newline_key" {
+  command = plan
+
+  variables {
+    ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexternalexternal stand@example.net\n"
+  }
+
+  assert {
+    condition     = !strcontains(output.test_ssh_keys_metadata, "\r")
+    error_message = "A trailing newline must be trimmed, not written into metadata['ssh-keys']."
+  }
+
+  assert {
+    condition     = length(regexall("\n", output.test_ssh_keys_metadata)) == 0
+    error_message = "With no ssh_keys, metadata['ssh-keys'] must be exactly one line."
+  }
+
+  assert {
+    condition     = can(regex("garuda:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexternalexternal stand@example.net", output.test_ssh_keys_metadata))
+    error_message = "The trimmed external key must be seeded for var.ssh_user in metadata['ssh-keys']."
+  }
+}
