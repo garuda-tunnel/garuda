@@ -47,7 +47,7 @@ clusters are two terraform roots.
 
 | Output                  | Type                    | Used by                                       |
 |-------------------------|-------------------------|-----------------------------------------------|
-| `connection_data_hub`   | `connection_data` object | `garuda/` input `connection_data_hub` (garuda-tunnel connects to the one cluster through the hub only) |
+| `connection_data_hub`   | `connection_data` object | not read by `garuda/` (its input of that name is optional and unread; garuda-tunnel connects to the one cluster through the hub by its own config): operator SSH into the hub node |
 | `connection_data_edges` | map of `connection_data` | not read by `garuda/` (the edges are k3s agents of the one cluster): operator SSH into an edge node, `tofu output -json connection_data_edges` |
 | `connection_data_client`| `connection_data` object | test client (`user = "ubuntu"`; the client is not bootstrapped) |
 | `mesh`                  | mesh object             | `garuda/`'s `infra_mesh`: checked against its `one_cluster` inputs |

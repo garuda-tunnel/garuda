@@ -123,7 +123,13 @@ variable "env_slug" {
 
 # --- Hub SSH connection bundle from infra/ (single object) ---
 variable "connection_data_hub" {
-  description = "SSH connection bundle for the hub host."
+  description = <<-EOT
+    SSH connection bundle for the hub host (the infra unit's output of the
+    same name). This unit does not read it: the hub kubeconfig reaches the
+    providers through garuda-tunnel (`tunnel_path`), never over this bundle.
+    It stays only so module callers that still pass it keep working, and will
+    be removed in the next major release.
+  EOT
   sensitive   = true
   type = object({
     host                 = string
@@ -135,6 +141,7 @@ variable "connection_data_hub" {
     ssh_private_key      = optional(string)
     instance_token       = string
   })
+  default = null
 }
 
 # --- Cloudflare record for the hub host (RouterOS-side WG endpoint host) ---

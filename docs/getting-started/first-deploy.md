@@ -51,8 +51,9 @@ In `garuda/`:
   `ipt_routes_germany_nets`, `firezone_admin_password`,
   `firezone_wireguard_private_key`.
 
-The rest of `garuda/`'s inputs (`connection_data_hub`, `cloudflare_hub`,
-`infra_mesh`, `routeros`) are copies of `infra/` outputs — Step 3.
+The rest of `garuda/`'s inputs (`cloudflare_hub`, `infra_mesh`, `routeros`)
+are copies of `infra/` outputs — Step 3. (`connection_data_hub` is optional
+and not read by `garuda/`.)
 
 Do not commit `terraform.tfvars` to version control if it contains real values.
 Use SOPS encryption for production inputs.
@@ -91,11 +92,9 @@ configuration to point at this file. When it is empty the providers use an
 inert branch (no live API calls).
 
 Then copy the `infra/` outputs the `garuda/` unit consumes into its tfvars:
-`connection_data_hub`, `cloudflare_hub`, `routeros`, and `mesh` (as
-`infra_mesh`, as-is):
+`cloudflare_hub`, `routeros`, and `mesh` (as `infra_mesh`, as-is):
 
 ```bash
-tofu -chdir=examples/mini-site/infra output -json connection_data_hub
 tofu -chdir=examples/mini-site/infra output -json cloudflare_hub
 tofu -chdir=examples/mini-site/infra output -json routeros
 tofu -chdir=examples/mini-site/infra output -json mesh
@@ -118,8 +117,11 @@ tofu -chdir=examples/mini-site/garuda apply
 
 This deploys in dependency order:
 
-1. `garuda_k8s_hub`: namespace bootstrap (Multus, Whereabouts, backbone/border
-   NADs) with Kube-OVN as the primary CNI over the host mesh.
+1. `garuda_k8s_hub`: namespace bootstrap (Kube-OVN as the primary CNI over the
+   host mesh, Multus, the `backbone`/`border` NADs) — in this topology the
+   `backbone` NAD is a Kube-OVN attachment on its own Subnet
+   (`backbone_subnet`, addresses allocated by the Kube-OVN controller), the
+   `border` NAD a host bridge with `host-local` IPAM from `border_subnet`.
 2. `border_router_edge` per `edges` key, each pinned to its own node; the hub
    `border_router`, `cert_manager`, `k8s_gateway_bootstrap`, the CNPG operator
    and the Firezone database, pinned to `hub_node`.

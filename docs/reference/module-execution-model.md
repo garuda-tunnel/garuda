@@ -51,9 +51,11 @@ The site is one cluster, so there is one pair of aliased `helm.hub` and
 to an inert loopback configuration.
 
 **`modules/garuda_k8s`** bootstraps the cluster's `garuda` namespace: installs
-Kube-OVN (when `kube_ovn` is set — the primary CNI over the host mesh), Multus
-and Whereabouts CNI DaemonSets, and creates `NetworkAttachmentDefinition`
-resources for the `backbone` and `border` secondary networks. This is a
+Kube-OVN (when `kube_ovn` is set — the primary CNI over the host mesh), the
+Multus DaemonSet, and creates `NetworkAttachmentDefinition` resources for the
+`backbone` and `border` secondary networks — `border` always a host bridge with
+`host-local` IPAM, `backbone` a Kube-OVN attachment in Kube-OVN mode (a Subnet
+in its own Vpc) and the same kind of host bridge otherwise. This is a
 prerequisite for all workload modules on that cluster.
 
 **Workload modules** (`firezone/kube`, `ipt_server/kube`, `border_router`,

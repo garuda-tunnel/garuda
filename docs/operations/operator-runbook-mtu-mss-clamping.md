@@ -23,64 +23,79 @@ and how to change it: [mini-site README](../../examples/mini-site/README.md#site
 
 ## 1. Summary
 
-Three layers of **bidirectional** transit-TCP MSS clamping, plus WireGuard MTU
+Three layers of **bidirectional** transit-TCP MSS clamping, plus tunnel MTU
 alignment, so no single missing or mis-sized hop can blackhole a TCP flow and
 QUIC keeps working over a consistent MTU + transiting ICMP PTB.
 
+The site is one k3s cluster over the host mesh: the hub↔edge paths carry no
+WireGuard tunnel. The only garuda WireGuard tunnel is `wg-hub-ros` (hub ↔
+RouterOS); each edge's egress is its own `border-router-<edge>` pod, pinned to
+that edge node, with the same clamp as the hub `border-router`.
+
 | Layer | Node(s) | Mechanism | Direction(s) |
 |---|---|---|---|
-| **WG pods** | `wg-hub-ros`, `wg-usa`, `wg-mexico`, both edge VMs | `postup.sh`: `oifname` clamp-to-pmtu (`rt mtu`) + `iifname` fixed MSS (`WG_FIXED_MSS`, chart-injected), gated on `WG_MSS_CLAMP_ENABLED`, in `table inet border_<iface>` | `oifname` = load-bearing return on the last WG hop; `iifname` = inbound-initiated defense |
+| **WG pods** | `wg-hub-ros` (the only WG pod) | `postup.sh`: `oifname` clamp-to-pmtu (`rt mtu`) + `iifname` fixed MSS (`WG_FIXED_MSS`, chart-injected), gated on `WG_MSS_CLAMP_ENABLED`, in `table inet border_<iface>` | `oifname` = load-bearing return on the last WG hop; `iifname` = inbound-initiated defense |
 | **firezone sidecar** | `firezone` (`wg-firezone`) | chart-owned `mss-clamp` sidecar; load-bearing Chain-B return clamp. Details: [Firezone MSS clamp runbook](https://github.com/garuda-tunnel/firezone/blob/main/docs/operations/operator-runbook-mss-clamp.md) | both |
 | **ipt-server central** | `ipt-server` (`backbone`) | `table inet ipt_server_mss`, fixed MSS (`fixed_mss`) on `iifname`+`oifname backbone` | **forward only** (return is asymmetric — bypasses ipt-server, see §1 note) |
-| **border-router** | `border-router` (`backbone`) | `egress-setup` init container installs `table inet border_mss`, fixed MSS on `iifname`+`oifname backbone`, gated on `BR_MSS_CLAMP_ENABLED` | both, RU egress |
+| **border-router** | `border-router` (hub) and `border-router-<edge>` per edge (`backbone`) | `egress-setup` init container installs `table inet border_mss`, fixed MSS on `iifname`+`oifname backbone`, gated on `BR_MSS_CLAMP_ENABLED` | both, every egress role (`border` and each edge) |
 | **RouterOS** | RouterOS own tunnel `wg-hub-ros` (module); `wg_tik` only via operator CLI handoff (§4) | `change-mss new-mss=clamp-to-pmtu` mangle on `in-interface` + `out-interface` (PMTU per-flow) | bidirectional |
 
 **Return-path fact (Task 0 DQ2 — ASYMMETRIC):** internet→client return traffic
 does **not** traverse ipt-server. It routes via OSPF directly from the egress
-WG pod across `backbone` to the **last WG pod facing the client**, where it is
-clamped on `oifname`. So the load-bearing return clamp is:
+border-router (`border-router-<edge>` on its edge node, or the hub
+`border-router` for the `border` role) across `backbone` to the **last pod
+facing the client**, where it is clamped on the tunnel interface. So the
+load-bearing return clamp is:
 - **Chain B (Firezone clients):** `firezone` `oifname wg-firezone`.
 - **Chain A (RouterOS LAN clients):** `wg-hub-ros` `oifname wg-hub-ros`.
 
 The ipt-server clamp is the **forward-direction** central defense layer; the
 per-WG `iifname` rules cover inbound-initiated flows (defense-in-depth).
 
-**MTU alignment:** both sides of every garuda tunnel (wg pods and the RouterOS
-`wg-hub-ros`) use the site `effective_mtu` (1330 for `site_mtu = 1330`).
-`wg-firezone` is Firezone-managed at 1280 (`firezone_client_mtu`).
+**MTU alignment:** the site is one k3s cluster over the host mesh. Its one MTU
+setting is `one_cluster.pod_mtu`, which becomes
+`local.mtu_policy = { site_mtu = one_cluster.pod_mtu }` in
+`examples/mini-site/garuda/main.tf` (at most `infra_mesh.mtu - 100`, the Geneve
+headroom of the mesh; the example uses `pod_mtu = 1280` under `mesh.mtu = 1380`).
+Both sides of the `wg-hub-ros` tunnel (the pod and the
+RouterOS interface) use the site `effective_mtu` (= `site_mtu`). The `border`
+NAD bridge MTU is `effective_mtu` too (since #216). `wg-firezone` is
+Firezone-managed at 1280 (`firezone_client_mtu`).
 
-**Fixed MSS = `site_mtu - 40`** (1290 at 1330); Firezone caps it at
+**Fixed MSS = `site_mtu - 40`** (1240 at 1280); Firezone caps it at
 `firezone_client_mtu - 40` = 1240 (≥ QUIC's RFC 9000 1200-byte floor).
 
 ---
 
 ## 2. Changing the site MTU
 
-Edit `local.mtu_policy` and apply; the pods roll (details in the
+Raise or lower `one_cluster.pod_mtu` (it becomes `local.mtu_policy.site_mtu`;
+it must stay `<= infra_mesh.mtu - 100`) and apply; the pods roll (details in the
 mini-site README linked above). The clamps are part of every component version, so lowering the MTU
 needs no separate wave. Expect a **brief PMTUD churn** as in-flight segments
-re-discover the path MTU; sessions are not dropped (WireGuard MTU is per-side
-independent). Verify with §3 afterwards.
+re-discover the path MTU; sessions are not dropped (the WireGuard MTU of
+`wg-hub-ros` is per-side independent). Verify with §3 afterwards.
 
 ---
 
 ## 3. Verification (run after each apply that changes the policy)
 
-Run on the stand kubeconfig (hub). Repeat the egress checks through **all three
-egress** (RU border / USA / Mexico) and in **both** directions.
+Run on the stand kubeconfig (hub). Repeat the egress checks through **every
+egress role** — the hub `border` and each edge (`border-router-<edge>`, keyed by
+the edge's k3s node name) — and in **both** directions.
 
 ### 3.1 Clamp rules are firing (nft counters)
 
 ```bash
 # ipt-server central forward clamp (dedicated inet table):
 sudo kubectl -n garuda exec deploy/ipt-server -c ipt-server -- nft list table inet ipt_server_mss
-# each WG pod (oifname rt mtu + iifname fixed MSS):
+# the WG pod (oifname rt mtu + iifname fixed MSS); the only WG pod since the hub↔edge
+# tunnels were replaced by the host mesh:
 sudo kubectl -n garuda exec deploy/wg-hub-ros -c wg -- nft list table inet border_wg-hub-ros
-sudo kubectl -n garuda exec deploy/wg-usa     -c wg -- nft list table inet border_wg-usa
-sudo kubectl -n garuda exec deploy/wg-mexico  -c wg -- nft list table inet border_wg-mexico
-# border-router backbone clamp (egress-setup is an init container; nft state is not
-# observable after it exits — verify via logs that the clamp was installed):
-sudo kubectl -n garuda logs deploy/border-router -c egress-setup | grep 'MSS clamp installed'
+# border-router backbone clamp, per egress role (egress-setup is an init container;
+# nft state is not observable after it exits — verify via logs that the clamp was installed):
+sudo kubectl -n garuda logs deploy/border-router     -c egress-setup | grep 'MSS clamp installed'
+sudo kubectl -n garuda logs deploy/border-router-<edge> -c egress-setup | grep 'MSS clamp installed'
 ```
 Confirm the `tcp option maxseg size set ...` rules are present and their packet
 counters are non-zero on an active stand (run some TCP traffic first).
@@ -88,7 +103,7 @@ counters are non-zero on an active stand (run some TCP traffic first).
 ### 3.2 Observed MSS on a live session
 
 ```bash
-# On an active TCP session through each egress (expect advmss at or below `fixed_mss`: 1290 at `site_mtu = 1330`, 1240 via Firezone):
+# On an active TCP session through each egress (expect advmss at or below `fixed_mss`: 1240 at `site_mtu = 1280`, the same via Firezone):
 ss -ti | grep -A1 ESTAB | grep -oE 'mss:[0-9]+|rcv_mss:[0-9]+|advmss:[0-9]+'
 ```
 
@@ -104,10 +119,10 @@ Verify the Chain-B return clamp and the readiness gate per the
 tracepath -n <large-object-url> 2>&1 | grep -i pmtu
 ```
 
-### 3.5 Large-object HTTPS — no blackhole (both directions, 3 egress)
+### 3.5 Large-object HTTPS — no blackhole (both directions, every egress)
 
 ```bash
-# Large download through each egress (US / MX / RU). No hang, full size:
+# Large download through each egress role (`border` and every edge). No hang, full size:
 curl -s -o /dev/null -w 'code=%{http_code} dl=%{size_download} t=%{time_total}\n' \
   https://<large-object-url>
 ```
@@ -165,7 +180,7 @@ Per-layer off-switches (pick the smallest action that unblocks):
 | firezone | See the [Firezone MSS clamp runbook](https://github.com/garuda-tunnel/firezone/blob/main/docs/operations/operator-runbook-mss-clamp.md) |
 | wireguard postup | `mtu_policy.mss_clamp_enabled = false` disables the `iifname` fixed-MSS rule; the `oifname` route-PMTU clamp is always present |
 | RouterOS `wg_tik` | delete the manually-added mangle rules (`/ip firewall mangle remove [find comment~"garuda-wg_tik"]`) |
-| MTU alignment | revert `local.mtu_policy` to the prior value (one object feeds the wireguard, RouterOS and `border` NAD values) |
+| MTU alignment | revert `one_cluster.pod_mtu` to the prior value (it becomes `local.mtu_policy.site_mtu`, the one object that feeds the wireguard, RouterOS and `border` NAD values) |
 
 **Full revert:** downgrade the chart/module via the stand pin (point the pin
 back to the pre-clamp chart/module version and `terragrunt apply`). This reverts
@@ -178,7 +193,8 @@ all layers atomically for that node.
 An earlier audit note claimed QUIC was at risk via a "double-WG nesting"
 (1192 < 1200). **That is wrong — there is no such nesting in this topology.**
 The WireGuard interface MTU limits the **inner** packet; the encapsulated outer
-packet (inner + 60 WG overhead) travels over flannel (1450) / the 1500 underlay
+packet (inner + 60 WG overhead) travels over the cluster pod network and
+the host mesh / the 1500 underlay
 without fragmentation. WG overhead is applied **once**, to the outer packet — it
 is not subtracted a second time from the inner payload.
 
@@ -187,7 +203,7 @@ Corrected inner QUIC UDP payload (= WG MTU − 28 for IPv4 IP+UDP):
 | Path / WG MTU | Inner UDP payload | ≥ 1200 floor? |
 |---|---|---|
 | `wg-firezone` 1280 | 1280 − 28 = **1252** | ✓ |
-| garuda tunnels (`site_mtu` 1330, incl. `wg-hub-ros`) | 1330 − 28 = **1302** | ✓ |
+| `wg-hub-ros` (`site_mtu`, 1280 in the example) | 1280 − 28 = **1252** | ✓ |
 
 All paths clear the RFC 9000 1200-byte floor. QUIC **works**;
 it is UDP and is never MSS-clamped. The TCP MSS is a TCP value and is NOT

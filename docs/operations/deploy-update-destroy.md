@@ -111,8 +111,9 @@ tofu -chdir=examples/mini-site/infra destroy
 ```
 
 Helm releases are uninstalled first; Kubernetes resources are cleaned up by the
-Helm provider. The `garuda_k8s` namespace bootstrap (Multus/Whereabouts DaemonSets
-and NADs) is removed last within each cluster.
+Helm provider. The `garuda_k8s` namespace bootstrap (Multus DaemonSet, NADs,
+admission policies) is removed last: `garuda/` deploys it once, into the site's
+one cluster.
 
 ## Post-apply health check
 

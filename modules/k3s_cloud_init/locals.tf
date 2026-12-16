@@ -11,7 +11,7 @@ locals {
       #     resolves to an endpoint on the node primary IP that
       #     kube-proxy iptables-DNATs to 6443 — without that, every
       #     cluster-network consumer (coredns, metrics-server,
-      #     whereabouts, helm-install jobs) hits ECONNREFUSED and the
+      #     cert-manager, helm-install jobs) hits ECONNREFUSED and the
       #     node degrades within minutes.
       #   * kubernetes endpoint validation forbids loopback addresses
       #     in `Endpoints.subsets[].addresses[].ip`, so

@@ -51,8 +51,14 @@ the `garuda_k8s` namespace bootstrap module:
   Border is the only place SNAT happens. WireGuard egress pods attached to
   `border` install a masquerade rule; nothing else masquerades.
 
-Whereabouts IPAM assigns addresses from the `backbone_subnet` and `border_subnet`
-CIDRs configured in `modules/garuda_k8s`.
+Addresses come from the `backbone_subnet` and `border_subnet` CIDRs configured in
+`modules/garuda_k8s`. The `border` NAD is always a host bridge with `host-local`
+IPAM (the CNI plugin k3s ships, no IPAM DaemonSet). The `backbone` NAD is the
+same in bridge mode; in Kube-OVN mode (the one-cluster topology) it is a
+Kube-OVN attachment: the Kube-OVN controller allocates each pod's address from
+the `backbone_subnet` of `Subnet <namespace>-backbone`, which lives in its own
+Vpc so other namespaces cannot route to the backbone (`natOutgoing: false`
+keeps source addresses intact).
 
 ## Terraform modules
 
@@ -60,7 +66,7 @@ CIDRs configured in `modules/garuda_k8s`.
 
 | Module                        | Role                                                         |
 |-------------------------------|--------------------------------------------------------------|
-| `modules/garuda_k8s`          | Namespace bootstrap: Multus, Whereabouts, backbone/border NADs |
+| `modules/garuda_k8s`          | Namespace bootstrap: Kube-OVN (one-cluster mode), Multus, backbone/border NADs |
 | `modules/cert_manager`        | cert-manager (Let's Encrypt) on the hub k3s                  |
 | `modules/k8s_gateway_bootstrap` | Gateway API (Traefik IngressRoute, TLS) on the hub k3s     |
 | `modules/k3s_cloud_init`      | k3s cloud-init user-data fragment for compute provisioning   |

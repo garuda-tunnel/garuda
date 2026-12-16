@@ -42,7 +42,7 @@ It exports facts that `garuda/` consumes:
 
 | Output                  | Type                     | Consumer                                       |
 |-------------------------|--------------------------|------------------------------------------------|
-| `connection_data_hub`   | `connection_data` object | SSH identity for garuda-tunnel (the one cluster is reached through the hub) |
+| `connection_data_hub`   | `connection_data` object | SSH identity for garuda-tunnel (the one cluster is reached through the hub); optional for `garuda/`, which does not read it |
 | `connection_data_edges` | map of `connection_data` | Not read by `garuda/`: operator SSH into an edge node (a k3s agent) |
 | `connection_data_client`| `connection_data` object | The idle test-client VM (not a cluster node)   |
 | `cloudflare_hub`        | DNS record object        | Hub FQDN: k3s API `tls-san` and the `wg-hub-ros` endpoint host |
@@ -59,9 +59,13 @@ and every edge slug). Node names are the k3s node names.
 The `garuda/` unit deploys all workloads onto the one cluster in dependency
 order using the Helm and Kubernetes Terraform providers:
 
-1. `garuda_k8s_hub` — namespace bootstrap (Multus, Whereabouts, backbone/border
+1. `garuda_k8s_hub` — namespace bootstrap (Multus, the `backbone`/`border`
    NADs) in Kube-OVN mode: `kube_ovn = { master_node, master_node_ip, iface }`
-   from `one_cluster`, so Kube-OVN is the primary CNI of the cluster.
+   from `one_cluster`, so Kube-OVN is the primary CNI of the cluster. In that
+   mode the `backbone` NAD is a Kube-OVN attachment (`Subnet <namespace>-backbone`
+   in its own Vpc, addresses from `backbone_subnet` allocated by the Kube-OVN
+   controller); the `border` NAD is a host bridge with `host-local` IPAM from
+   `border_subnet`.
 2. One `border_router_edge` per `edges` key (`for_each`), release
    `border-router-<edge>`, pinned to the node of that name through
    `garuda_guest.node`.

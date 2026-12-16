@@ -1,25 +1,15 @@
 # Terraform/OpenTofu variable values for examples/mini-site/garuda.
 # Copy this file to terraform.tfvars and fill in your real values.
-# Run infra first; then populate connection_data_hub, cloudflare_hub and
-# infra_mesh from infra outputs (tofu -chdir=../infra output -json > infra-outputs.tfvars.json).
+# Run infra first; then populate cloudflare_hub and infra_mesh from infra
+# outputs (tofu -chdir=../infra output -json > infra-outputs.tfvars.json).
+# connection_data_hub is optional and not read by this unit (kept for callers
+# that still pass it; removed in the next major release).
 #
 # Sensitive values (routeros_password, firezone_admin_password,
 # firezone_wireguard_private_key, OIDC secrets) must not be stored in VCS. Use
 # environment variables or a secrets manager.
 
 env_slug = "mini-site"
-
-# Populated from infra outputs — see README.md for the bridge command.
-connection_data_hub = {
-  host                 = "192.0.2.1"
-  user                 = "operator"
-  connection           = "ssh"
-  network_os           = "linux"
-  password             = null
-  ssh_private_key_file = null
-  ssh_private_key      = null
-  instance_token       = "hub-token-placeholder"
-}
 
 cloudflare_hub = {
   zone_id     = "my-cloudflare-zone-id"

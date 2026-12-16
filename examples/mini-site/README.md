@@ -28,9 +28,10 @@ Kube-OVN runs the pod network on top of it. Two clusters are two terraform
 roots. Deploy in order:
 
 1. **`infra/`** — Provisions compute, the host mesh, k3s, DNS, and RouterOS
-   bootstrap resources. Exports: `connection_data_hub`,
-   `connection_data_edges`, `connection_data_client`, `cloudflare_hub`,
-   `cloudflare_edges`, `mesh`, `routeros`. See [`infra/README.md`](infra/README.md).
+   bootstrap resources. Exports: `connection_data_hub` (optional for
+   `garuda/`, which does not read it), `connection_data_edges`,
+   `connection_data_client`, `cloudflare_hub`, `cloudflare_edges`, `mesh`,
+   `routeros`. See [`infra/README.md`](infra/README.md).
 
 2. **`garuda/`** — Consumes `infra/` outputs and deploys the workloads onto
    the cluster: backbone network, the Firezone database, Firezone, `ipt_server`,
@@ -107,7 +108,9 @@ changes before moving the `?ref=` to `v0.21.0`. This is a migration, not a bump:
 - **Output contract:** `connection_data_hub` and `connection_data_edges` carry
   `user = "garuda"` and the key **path** (`ssh_private_key_file`);
   `ssh_private_key` is always `null`. New output `connection_data_client`. The
-  `routeros` output is `null` when `routeros_enabled = false`.
+  `routeros` output is `null` when `routeros_enabled = false`. `garuda/` does
+  not read `connection_data_hub` (its input of that name is optional): it is
+  operator SSH into the hub, like `connection_data_edges` for an edge node.
 - **`required_version` is now `>= 1.9.0`.**
 - **`modules/gcp_compute_host`:** new optional `ssh_public_key`; `instance_id`
   is now the numeric instance id (the former self-link is `instance_self_link`);
@@ -162,9 +165,11 @@ in place, so build a new site and move the data (Firezone: the
   as-is). A precondition fails the plan when they disagree;
   see [`garuda/README.md`](garuda/README.md).
 - **Inputs `connection_data_edges` and `cloudflare_edges` are removed**: the
-  unit reaches the cluster through the hub only. `connection_data_hub` and
-  `cloudflare_hub` are unchanged. The WireGuard fields are removed from
-  `edges` entries too (`hub_cidr`, `peer_cidr`, `listen_port`,
+  unit reaches the cluster through the hub only. `connection_data_hub` is no
+  longer part of the contract: the unit keeps it as an optional, unread input
+  (`null` by default, removed in the next major release) so callers that still
+  pass it keep working. `cloudflare_hub` is unchanged. The WireGuard fields are
+  removed from `edges` entries too (`hub_cidr`, `peer_cidr`, `listen_port`,
   `ospf_router_id_hub`): an entry carries only `ospf_router_id_peer`, the
   router-id of the edge's border-router.
 - `hub_ros.listen_port` must differ from `infra_mesh.port` (the mesh port on

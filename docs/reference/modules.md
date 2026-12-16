@@ -21,7 +21,7 @@ over SSH, one cluster over the host mesh.
 | Module                    | Purpose                                                  | README                                                     |
 |---------------------------|----------------------------------------------------------|------------------------------------------------------------|
 | `k3s_cloud_init`          | k3s cloud-init user-data fragment for compute provisioning | [README](../../modules/k3s_cloud_init/README.md)         |
-| `garuda_k8s`              | Namespace bootstrap: Multus, Whereabouts, backbone/border NADs | [README](../../modules/garuda_k8s/README.md)         |
+| `garuda_k8s`              | Namespace bootstrap: Kube-OVN (one-cluster mode), Multus, backbone/border NADs | [README](../../modules/garuda_k8s/README.md)         |
 | `cert_manager`            | cert-manager with Let's Encrypt ClusterIssuer on hub     | [README](../../modules/cert_manager/README.md)             |
 | `k8s_gateway_bootstrap`   | Gateway API (Traefik IngressRoute, TLS) on hub           | [README](../../modules/k8s_gateway_bootstrap/README.md)    |
 

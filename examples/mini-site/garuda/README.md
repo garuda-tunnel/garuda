@@ -14,10 +14,13 @@ This Terragrunt unit deploys Garuda workloads. It depends on `infra/` outputs.
 
 | Input                 | Source          |
 |-----------------------|-----------------|
-| `connection_data_hub` | `infra/` output |
-| `cloudflare_hub`      | `infra/` output |
 | `infra_mesh`          | `infra/` output `mesh` |
+| `cloudflare_hub`      | `infra/` output |
 | `routeros`            | `infra/` output |
+
+`connection_data_hub` (`infra/` output) is still accepted but not read: the
+hub kubeconfig comes through `garuda-tunnel` (`tunnel_path`). It is optional
+(`null` by default) and will be removed in the next major release.
 
 ## Stand opt-out flags and overrides
 

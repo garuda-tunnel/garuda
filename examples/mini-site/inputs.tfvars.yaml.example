@@ -139,8 +139,9 @@ routeros:
 routeros_password: "REPLACE_WITH_SOPS_SECRET"
 
 # --- garuda/ (reads the shared keys and `edges` above too) ---
-# Copied from infra/ outputs after its apply: connection_data_hub,
-# cloudflare_hub and infra_mesh (the output `mesh`, as-is).
+# Copied from infra/ outputs after its apply: cloudflare_hub and infra_mesh
+# (the output `mesh`, as-is). connection_data_hub is optional and not read by
+# garuda/ (kept for callers that still pass it).
 #   tofu -chdir=examples/mini-site/infra output -json <name>
 # The wrapper fills them; nothing to edit by hand except the static values
 # below, which the plan checks against infra_mesh.
