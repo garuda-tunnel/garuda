@@ -30,7 +30,8 @@ k3s cluster, or a running `garuda-tunnel`. They verify:
 - Variable validation rules (e.g. `env_slug` format, `pinning_egress` key format).
 - Output shapes (e.g. `wireguard/tunnel` emits `tunnel_name` and `kernel_ifname`).
 - Wiring logic (e.g. `examples/mini-site/garuda` wires the correct modules with
-  the correct provider aliases for hub and each edge).
+  the hub provider pair, pins each edge's border-router to its node and checks
+  `one_cluster` against `infra_mesh`).
 
 ## Helm golden tests
 

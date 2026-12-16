@@ -1,7 +1,9 @@
 # yc_compute_host
 
 Provisions a Linux VM in Yandex Cloud with:
-- Auto-generated keypair for a module-managed deploy user (default `garuda`)
+- A keypair for a module-managed deploy user (default `garuda`):
+  auto-generated, or caller-supplied via `ssh_public_key` (then no key
+  material is generated and `connection_data.ssh_private_key` is null)
 - Operator/extra ssh keys passed verbatim through metadata
 - Optional caller-owned disks attached via `attached_disks` (caller creates
   `yandex_compute_disk`; module attaches, formats on first boot, mounts)
@@ -15,10 +17,16 @@ Keys flow through `metadata["ssh-keys"]` only. The cloud guest agent
 `~/.ssh/authorized_keys` within seconds — no reboot, no cloud-init users
 block, no per-boot scripts.
 
-Rotating `tls_private_key.admin` (`terraform apply -replace=module.X.tls_private_key.admin`)
+Rotating `tls_private_key.admin[0]` (`terraform apply -replace=module.X.tls_private_key.admin[0]`)
 or editing `var.ssh_keys` triggers an in-place metadata update;
 `allow_stopping_for_update` is hard-coded `true` inside the module
 because YC may need to stop/start the instance to apply metadata changes.
+
+With `ssh_public_key` set, no `tls_private_key` exists and
+`connection_data.ssh_private_key` is `null`: the caller connects with its
+own private key by path, and no private key content crosses the module
+boundary or lands in state. Changing `ssh_public_key` is a metadata-only
+update on the instance; the guest agent applies it live.
 
 ## Image family requirement
 
@@ -72,7 +80,8 @@ the OS Login profile's login as the SSH user.
 | `image_family`            | `"ubuntu-2404-lts-oslogin"`      | Image family; **must contain "oslogin"** (validated).                  |
 | `cores` / `memory_gb`     | `2` / `4`                        | vCPU count / RAM (GiB).                                                |
 | `external_address`        | _(required)_                     | Caller-owned zonal `yandex_vpc_address` (resource or data source) attached as 1:1 NAT; must be in `zone`. Changing it on a live instance is applied in place (no stop, no replacement). See "Caller-owned address" below. |
-| `ssh_user`                | `"garuda"`                       | Module-managed deploy user; auto-generated keypair binds to it.        |
+| `ssh_user`                | `"garuda"`                       | Module-managed deploy user; seeded with `ssh_public_key` when set, otherwise with a module-generated keypair. |
+| `ssh_public_key`          | `null`                           | External public key for `ssh_user` in `user`-less OpenSSH form (`keytype keydata [comment]`). When set, no `tls_private_key` is created and `connection_data.ssh_private_key` is null — the caller connects with its own private key by path. |
 | `ssh_keys`                | _(required)_                     | List of raw `user:public_key` lines for metadata['ssh-keys']. Pass `[]` to opt into "generated admin key only" mode. Format-validated; rejects malformed entries; `null` is not allowed (`nullable = false`). |
 | `oslogin_enabled`         | `false`                          | Opt-in. When `true`, sets `metadata["enable-oslogin"]="true"` and the guest agent abandons `metadata["ssh-keys"]` in favour of OS Login profiles. Requires org-level OS Login + per-user profile + `compute.osLogin` role. |
 | `attached_disks`          | `[]`                             | Caller-owned disks to attach and mount. Each entry: `{ disk_id, device_name, mount_path, fs_type }`. The module never creates disks. See "With attached disks" below. |
@@ -86,7 +95,7 @@ the OS Login profile's login as the SSH user.
 
 | Output              | Description                                                              |
 |---------------------|--------------------------------------------------------------------------|
-| `connection_data`   | Bundle: `{host, user, ssh_private_key, connection, network_os, ...}`. Pass to Linux workload modules unchanged. The `instance_token` field carries the cloud instance id (`yandex_compute_instance.id`). Downstream consumers use it to detect VM recreation (the `instance_token` changes when the instance is replaced). |
+| `connection_data`   | Bundle: `{host, user, ssh_private_key, connection, network_os, ...}`. Pass to Linux workload modules unchanged. The `instance_token` field carries the cloud instance id (`yandex_compute_instance.id`). Downstream consumers use it to detect VM recreation (the `instance_token` changes when the instance is replaced). `ssh_private_key` is null when `ssh_public_key` was set. |
 | `public_ipv4`       | Public IPv4 of the caller-owned `external_address`.                      |
 | `private_ipv4`      | Primary NIC private IP.                                                  |
 | `fqdn` / `hostname` | YC-assigned FQDN / configured Linux hostname.                            |
@@ -178,6 +187,31 @@ module "vm" {
 
 `operator` is created by the guest agent on first boot; its `~operator/.ssh/authorized_keys`
 contains the operator key. `garuda` (Terraform-managed) coexists in `~garuda/.ssh/authorized_keys`.
+
+### With a caller-owned key
+
+```hcl
+module "vm" {
+  source           = "../yc_compute_host"
+  name             = "edge"
+  env_slug         = var.env_slug
+  zone             = "ru-central1-d"
+  subnet_id        = data.yandex_vpc_subnet.primary.id
+  external_address = yandex_vpc_address.host
+
+  ssh_user       = "ubuntu"
+  ssh_public_key = file("~/.ssh/id_ed25519.pub")
+  ssh_keys       = []
+}
+```
+
+The `ubuntu` user is created by the guest agent on first contact with that
+key; the module generates nothing and `output.connection_data.ssh_private_key`
+is `null`. Connect with the matching private key:
+
+```bash
+ssh -i ~/.ssh/id_ed25519 ubuntu@${output.public_ipv4}
+```
 
 ### With attached disks
 

@@ -6,8 +6,10 @@ READMEs. Full variable tables live in the module source or its README.
 ## Compute modules
 
 These modules provision cloud VMs and output `connection_data`. They require
-`env_slug` because they create resources in shared cloud namespaces. k3s is
-bootstrapped via `modules/k3s_cloud_init` cloud-init user-data.
+`env_slug` because they create resources in shared cloud namespaces. They can
+bootstrap k3s via `modules/k3s_cloud_init` cloud-init user-data; `examples/mini-site`
+does not — its `infra/` unit installs k3s through the infra.k3s collection
+over SSH, one cluster over the host mesh.
 
 | Module               | Cloud           | `env_slug`   | README                                               |
 |----------------------|-----------------|-------------|------------------------------------------------------|

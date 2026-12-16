@@ -7,57 +7,106 @@ for the first time.
 
 Complete all items in [prerequisites](prerequisites.md):
 
-- OpenTofu, Terragrunt, SOPS, and `garuda-tunnel` installed.
-- Cloud provider credentials configured (Proxmox VE for the hub, GCP for edges).
-- SSH key generated and ready.
+- OpenTofu, Terragrunt, SOPS, and `garuda-tunnel` installed; `uv`, `ssh-keyscan`
+  and `flock` on the controller (the infra unit runs Ansible).
+- Cloud provider credentials configured (Proxmox VE for the hub; GCP or Yandex
+  Cloud per edge, see [`infra/README.md`](../../examples/mini-site/infra/README.md) → "Edge clouds").
+- Stand SSH key pair generated, both files outside VCS under umask 077.
 - Container images available from `ghcr.io/garuda-tunnel/garuda-*` (default; override
   image variables if using a custom registry).
 
 ## Step 1: Prepare inputs
 
-Copy and fill in the variable template:
+Each unit has its own variable template. Copy and fill in both:
 
 ```bash
-cp examples/mini-site/inputs.tfvars.yaml.example examples/mini-site/inputs.tfvars.yaml
+cp examples/mini-site/infra/terraform.tfvars.example examples/mini-site/infra/terraform.tfvars
+cp examples/mini-site/garuda/terraform.tfvars.example examples/mini-site/garuda/terraform.tfvars
 ```
 
-Replace every placeholder value:
+Replace every placeholder value. In `infra/`:
 
-- `base_domain` — your actual domain (must be a real domain for cert-manager ACME).
-- `env_slug` — short identifier for this environment.
-- `edges.*.hub_cidr` / `edges.*.peer_cidr` — your WireGuard address ranges.
-- `routeros.management_host` — your RouterOS device IP.
-- `operator_ssh_keys` — your real SSH public key.
-- `cert_manager_email` — operational email for Let's Encrypt contact.
+- `proxmox` — endpoint, node, pool, datastore, bridge, image, gateway, DNS, and
+  the `hub` / `client` sizing.
+- `ssh_public_key_file`, `ssh_private_key_file`, `known_hosts_file` — absolute
+  paths; `known_hosts_file` is appended by the infra unit's `ssh-keyscan`.
+- `host_mesh` — `hub_mesh_address`, `subnet` and `network_secret_file` (an
+  absolute controller path to the mesh secret; tofu never reads it).
+- `edges` — one entry per edge with `mesh_address` (inside `host_mesh.subnet`,
+  unique) and its cloud's sizing: `machine_type`/`region`/`zone` for GCP, or
+  `cloud = "yc"` with a `yc = { zone, subnet_id, cores, memory_gb }` object.
+- `base_domain`, `env_slug`, `routeros.*`, `operator_ssh_keys`,
+  `cloudflare_api_token`, `gcp_credentials_json` (and `yc`,
+  `yc_service_account_key_json` for a YC edge).
 
-Do not commit `inputs.tfvars.yaml` to version control if it contains real values.
+In `garuda/`:
+
+- `one_cluster` — `hub_node`, `hub_node_ip` (the hub's mesh address),
+  `mesh_interface`, `pod_mtu`.
+- `edges` — one entry per edge keyed by its **k3s node name** (the infra `edges`
+  key), carrying only `ospf_router_id_peer`.
+- `backbone_subnet`, `border_subnet`, `firezone_client_subnet`,
+  `ospf_router_ids`, `border_router.router_id`, `hub_ros` and
+  `routeros_lan_gateway` (when `routeros_enabled`), `cert_manager_email`,
+  `ipt_routes_germany_nets`, `firezone_admin_password`,
+  `firezone_wireguard_private_key`.
+
+The rest of `garuda/`'s inputs (`connection_data_hub`, `cloudflare_hub`,
+`infra_mesh`, `routeros`) are copies of `infra/` outputs — Step 3.
+
+Do not commit `terraform.tfvars` to version control if it contains real values.
 Use SOPS encryption for production inputs.
 
 ## Step 2: Apply infra
 
-The `infra/` unit provisions compute VMs, DNS records, and k3s via k3s-bootstrap:
+The `infra/` unit provisions compute VMs, the EasyTier host mesh, DNS records,
+and one k3s cluster (hub = server, edges = agents) through the infra.k3s and
+infra.easytier collections:
 
 ```bash
+export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$(pwd)/known_hosts"  # absolute path
 tofu -chdir=examples/mini-site/infra init
 tofu -chdir=examples/mini-site/infra plan
 tofu -chdir=examples/mini-site/infra apply
 ```
 
-Expected: hub VM (Proxmox VE) and edge VMs (GCP) are running with k3s bootstrapped
-via k3s-bootstrap. DNS records are created. SSH access is available.
+`ANSIBLE_SSH_ARGS` must name the same file as `known_hosts_file`: the
+`ssh-keyscan` step writes there and ansible-role verifies host keys against it.
+Expected: hub VM (Proxmox VE) and edge VMs (GCP or YC) are running, every node
+has its `mesh0` address, the hub is a k3s server and each edge a joined agent.
+DNS records are created.
 
-## Step 3: Start garuda-tunnel
+## Step 3: Start garuda-tunnel and copy the outputs
 
-Before applying `garuda/`, start `garuda-tunnel` to open SSH tunnels and
-materialize per-node kubeconfigs:
+Before applying `garuda/`, start `garuda-tunnel` to open an SSH tunnel to the
+hub and materialize its kubeconfig — the site is one cluster, so the hub's
+kubeconfig is the only one this unit reads:
 
 ```bash
 uvx garuda-tunnel start --config <your-stand-tunnel-config>
 ```
 
 `garuda-tunnel` writes a JSON state file. Set `var.tunnel_path` in your Terragrunt
-configuration to point at this file. Nodes whose kubeconfig has not been materialized
-will use the inert provider branch (no live API calls).
+configuration to point at this file. When it is empty the providers use an
+inert branch (no live API calls).
+
+Then copy the `infra/` outputs the `garuda/` unit consumes into its tfvars:
+`connection_data_hub`, `cloudflare_hub`, `routeros`, and `mesh` (as
+`infra_mesh`, as-is):
+
+```bash
+tofu -chdir=examples/mini-site/infra output -json connection_data_hub
+tofu -chdir=examples/mini-site/infra output -json cloudflare_hub
+tofu -chdir=examples/mini-site/infra output -json routeros
+tofu -chdir=examples/mini-site/infra output -json mesh
+```
+
+`one_cluster` must agree with `infra_mesh`: `hub_node_ip` is `mesh.hub_ip`,
+`mesh_interface` is `mesh.interface`, `pod_mtu <= mesh.mtu - 100`, every
+`edges` key is a key of `mesh.nodes`, and `hub_node` is the mesh node whose
+`address` is `hub_node_ip` (`mesh.nodes[hub_node].address`). With RouterOS
+enabled, `hub_ros.listen_port` must differ from `mesh.port`. A mismatch fails
+the `garuda/` plan.
 
 ## Step 4: Apply garuda
 
@@ -69,20 +118,22 @@ tofu -chdir=examples/mini-site/garuda apply
 
 This deploys in dependency order:
 
-1. `garuda_k8s` namespace bootstrap on hub and each edge (Multus, Whereabouts,
-   backbone/border NADs).
-2. `wireguard/kube` deployments on hub and each edge.
-3. `wireguard/routeros` on the RouterOS device.
-4. `cert_manager` and `k8s_gateway_bootstrap` on hub.
-5. `firezone/kube` and `ipt_server/kube` on hub.
-6. `border_router` on hub.
+1. `garuda_k8s_hub`: namespace bootstrap (Multus, Whereabouts, backbone/border
+   NADs) with Kube-OVN as the primary CNI over the host mesh.
+2. `border_router_edge` per `edges` key, each pinned to its own node; the hub
+   `border_router`, `cert_manager`, `k8s_gateway_bootstrap`, the CNPG operator
+   and the Firezone database, pinned to `hub_node`.
+3. `firezone/kube` and `ipt_server/kube` on the hub.
+4. When `routeros_enabled`: `wireguard/tunnel`, `wireguard/routeros` and the
+   `wg-hub-ros` `wireguard/kube` deployment (the hub↔RouterOS tunnel).
 
 **Note on Firezone OIDC.** OIDC providers are reconciled automatically on every
 apply and pod recreation — no second apply is needed (see the
 [firezone repo](https://github.com/garuda-tunnel/firezone)).
 
-Expected: all workloads are running. OSPF adjacencies are up. WireGuard tunnels
-are active. Firezone is reachable at the configured FQDN with a valid TLS cert.
+Expected: all workloads are running. OSPF adjacencies are up. The RouterOS
+tunnel is active when enabled. Firezone is reachable at the configured FQDN
+with a valid TLS cert.
 
 ## Step 5: Check for drift
 
@@ -107,7 +158,7 @@ upgraded in place; Kubernetes resources are patched.
 
 ## Destroy
 
-Edge addresses have `prevent_destroy`; see
+Edge addresses (GCP and Yandex Cloud) have `prevent_destroy`; see
 [GCP edge addresses](../operations/deploy-update-destroy.md#gcp-edge-addresses) before destroying.
 
 Destroy in reverse order:

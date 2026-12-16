@@ -1,17 +1,22 @@
 # Sanitized variable template for the mini-site reference example.
 # This file is for Terragrunt/operator use. Copy it to inputs.tfvars.yaml
-# in your private wrapper and replace all placeholder values.
-# Direct Terraform/OpenTofu users: see infra/terraform.tfvars.example and
-# garuda/terraform.tfvars.example instead.
+# in your private wrapper, replace all placeholder values, and pass the
+# whole decoded map to BOTH units (infra/ and garuda/) with the same
+# inputs: each unit declares only the keys it reads and OpenTofu drops the
+# rest, so one flat file covers both. Direct Terraform/OpenTofu users: see
+# infra/terraform.tfvars.example and garuda/terraform.tfvars.example instead.
 #
 # All domain names use example.net.
 # All IP addresses use RFC 5737 documentation ranges:
 #   192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
+# All secrets are placeholders: supply the real values via SOPS.
 
+# --- shared by both units ---
 env_slug: mini-site
 base_domain: example.net
 hub_fqdn_prefix: hub
 
+# --- infra/ ---
 proxmox:
   endpoint: "https://pve.example.net:8006/"
   node_name: my-pve-node
@@ -38,14 +43,30 @@ ssh_public_key_file: /home/operator/.garuda-stand/id_ed25519.pub
 ssh_private_key_file: /home/operator/.garuda-stand/id_ed25519
 known_hosts_file: /home/operator/.garuda-stand/known_hosts
 
+# One k3s cluster: the hub is the server, every edge an agent. The nodes
+# reach each other over the EasyTier host mesh; mesh addresses are explicit
+# inputs (one per node inside subnet, never derived), so adding or removing
+# an edge never shifts another node's address. network_secret_file is an
+# absolute controller path to the mesh secret (at least 16 printable ASCII
+# characters, no whitespace): read by the collection only, never by tofu.
 k3s_version: "v1.33.0+k3s1"
 cluster_cidrs: ["10.42.0.0/16", "10.43.0.0/16"]
 api_trusted_cidrs: ["192.0.2.0/24", "198.51.100.0/24"]
+host_mesh:
+  hub_mesh_address: 10.200.0.10
+  subnet: 10.200.0.0/24
+  interface: mesh0      # default
+  mtu: 1380             # default
+  port: 11010           # default
+  network_secret_file: /home/operator/.garuda-stand/mesh/secret
 
-# GCP edges boot Ubuntu 26.04 LTS (k3s-bootstrap preflight asserts 26.04);
-# this is the default, override only for a different image.
-gcp_image: "projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64"
-
+# Edges: k3s agents of the cluster, one entry per edge keyed by its k3s node
+# name (DNS-1123 label). Both units read this one map, each only its own
+# fields: infra/ takes the cloud and compute fields plus mesh_address (the
+# node's address on the host mesh), garuda/ takes only ospf_router_id_peer
+# (the router-id of the border-router pinned to that node); every other
+# field is ignored. GCP is the default cloud; `cloud: yc` builds the edge on
+# Yandex Cloud instead and needs `yc` and `yc_service_account_key_json` below.
 edges:
   pt:
     machine_type: e2-small
@@ -53,10 +74,7 @@ edges:
     region: us-central1
     zone: us-central1-a
     fqdn_prefix: pt
-    hub_cidr: 192.0.2.129/28
-    peer_cidr: 192.0.2.130/28
-    listen_port: 55820
-    ospf_router_id_hub: 198.51.100.20
+    mesh_address: 10.200.0.11
     ospf_router_id_peer: 198.51.100.23
   de:
     machine_type: e2-small
@@ -64,17 +82,52 @@ edges:
     region: europe-west3
     zone: europe-west3-a
     fqdn_prefix: de
-    hub_cidr: 192.0.2.145/28
-    peer_cidr: 192.0.2.146/28
-    listen_port: 55821
-    ospf_router_id_hub: 198.51.100.30
+    mesh_address: 10.200.0.12
     ospf_router_id_peer: 198.51.100.33
+  # ya:
+  #   cloud: yc
+  #   boot_disk_gb: 20
+  #   fqdn_prefix: ya
+  #   mesh_address: 10.200.0.13
+  #   ospf_router_id_peer: 198.51.100.43
+  #   yc:
+  #     zone: ru-central1-d
+  #     subnet_id: my-yc-subnet-id   # an existing subnet of an existing YC VPC
+  #     cores: 2
+  #     memory_gb: 4
 
-hub_ros:
-  hub_cidr: 192.0.2.161/28
-  routeros_cidr: 192.0.2.162/28
-  listen_port: 51822
-  ospf_router_id_hub: 198.51.100.21
+# GCP edges boot Ubuntu 26.04 LTS (k3s-bootstrap preflight asserts 26.04);
+# this is the default, override only for a different image.
+gcp_image: "projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64"
+
+# GCP substrate.
+gcp:
+  project_id: my-gcp-project
+
+# Sensitive GCP service account credentials JSON — use SOPS.
+gcp_credentials_json: "REPLACE_WITH_SOPS_SECRET"
+
+# Yandex Cloud: required only when an edge has cloud = "yc". The service
+# account key is the CONTENT of the key file (JSON) — a secret, use SOPS.
+# yc:
+#   folder_id: my-yc-folder-id
+# yc_service_account_key_json: "REPLACE_WITH_SOPS_SECRET"
+# yc_image_family: ubuntu-2604-lts-oslogin
+
+# Cloudflare zone.
+cloudflare:
+  zone_name: example.net
+
+# Sensitive Cloudflare API token — use SOPS.
+cloudflare_api_token: "REPLACE_WITH_SOPS_SECRET"
+
+# Operator keys appended to every managed VM (`user:keytype keydata`).
+operator_ssh_keys:
+  - "operator:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample operator@example"
+
+# RouterOS bootstrap is gated by this flag; stands without RouterOS (the
+# Proxmox stand) set false and may leave the routeros_* keys null.
+routeros_enabled: true
 
 routeros:
   hostname: routeros-example
@@ -82,11 +135,43 @@ routeros:
   user: admin
   uplink_interface: ether1
 
-routeros_lan_gateway: "203.0.113.1"
+# Sensitive — use SOPS.
+routeros_password: "REPLACE_WITH_SOPS_SECRET"
+
+# --- garuda/ (reads the shared keys and `edges` above too) ---
+# Copied from infra/ outputs after its apply: connection_data_hub,
+# cloudflare_hub and infra_mesh (the output `mesh`, as-is).
+#   tofu -chdir=examples/mini-site/infra output -json <name>
+# The wrapper fills them; nothing to edit by hand except the static values
+# below, which the plan checks against infra_mesh.
+#
+# Static facts of the cluster (Kube-OVN master, tunnel interface, pod MTU):
+# hub_node_ip = infra_mesh.hub_ip, mesh_interface = infra_mesh.interface,
+# pod_mtu <= infra_mesh.mtu - 100 (the example: 1280 <= 1380 - 100).
+one_cluster:
+  hub_node: hub
+  hub_node_ip: 10.200.0.10
+  mesh_interface: mesh0
+  pod_mtu: 1280
 
 backbone_subnet: 192.0.2.0/26
 border_subnet: 192.0.2.64/26
 firezone_client_subnet: 10.0.24.0/24
+
+# Hub <-> RouterOS WireGuard tunnel (the only WireGuard tunnel of the site;
+# required when routeros_enabled). listen_port must differ from
+# infra_mesh.port (11010): the hub-ros hostPort on the hub node would take the
+# EasyTier mesh port.
+hub_ros:
+  hub_cidr: 192.0.2.161/28
+  routeros_cidr: 192.0.2.162/28
+  listen_port: 51822
+  ospf_router_id_hub: 198.51.100.21
+
+routeros_lan_gateway: "203.0.113.1"
+
+# `routeros` and `routeros_password` above are declared by the garuda unit
+# too (required when routeros_enabled): one value, both units.
 
 ospf_router_ids:
   firezone: 198.51.100.22
@@ -97,38 +182,25 @@ ospf_router_ids:
 border_router:
   router_id: 198.51.100.50
 
-operator_ssh_keys:
-  - "operator:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample operator@example"
+# Operational email for cert-manager (Let's Encrypt contact). Real stands
+# also set cert_manager_acme_server to the production endpoint and
+# cert_manager_allow_reserved_contact_domain to false — see garuda/variables.tf.
+cert_manager_email: "ops@example.net"
 
-# RouterOS bootstrap is gated by this flag; stands without RouterOS (the
-# Proxmox stand) set false and may leave the routeros_* keys null.
-routeros_enabled: true
+# Optional: replace the built-in country/domain routing. A role is an edges
+# key (that node's border-router) or "border" (the hub border-router).
+# ipt_route_groups:
+#   - egress: ["de", "border"]
+#     rules: ["DE", ".*\\.de"]
 
-# Sensitive values — supply via SOPS-encrypted secrets.sops.yaml in your wrapper.
-routeros_password: "REPLACE_WITH_SOPS_SECRET"
+# Additional rules of the default route group (type-inferred: CIDR, ISO country,
+# regex). May be empty: with ipt_route_groups null the default route groups
+# apply with the catch-all rules only.
+ipt_routes_germany_nets: ["203.0.113.0/26", "203.0.113.64/26"]
+
+# Sensitive values — supply via SOPS-encrypted secrets in your wrapper.
 firezone_admin_password: "REPLACE_WITH_SOPS_SECRET"
 # Generated once with `wg genkey`; losing it invalidates every issued client config.
 firezone_wireguard_private_key: "REPLACE_WITH_SOPS_SECRET"
 firezone_oidc_google_client_id: "my-oidc-client-id.apps.googleusercontent.com"
 firezone_oidc_google_client_secret: "REPLACE_WITH_SOPS_SECRET"
-
-# Additional routes for ipt_server (type-inferred: CIDR, ISO country, regex).
-ipt_routes_germany_nets: []
-
-# GCP substrate (used by infra root).
-gcp:
-  project_id: my-gcp-project
-
-# Sensitive GCP service account credentials JSON — use SOPS.
-gcp_credentials_json: "REPLACE_WITH_SOPS_SECRET"
-
-# Cloudflare zone (used by infra root).
-cloudflare:
-  zone_name: example.net
-
-# Sensitive Cloudflare API token — use SOPS.
-cloudflare_api_token: "REPLACE_WITH_SOPS_SECRET"
-
-# Absolute path to the garuda-repo clone on the operator machine.
-# The Terragrunt wrapper uses this to source the public example roots.
-garuda_repo_path: /path/to/garuda-repo

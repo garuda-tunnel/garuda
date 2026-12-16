@@ -4,9 +4,10 @@
 # Domains:   replace example.net with your real DNS zone.
 # IPs:       replace RFC 5737 addresses with your real public IPs / CIDRs.
 # Cloud IDs: replace placeholder IDs with your real cloud resource IDs.
-# Secrets:   routeros_password, gcp_credentials_json, cloudflare_api_token are
-#            sensitive — keep them out of VCS. The Proxmox API token is not a
-#            variable: export PROXMOX_VE_API_TOKEN before running tofu.
+# Secrets:   routeros_password, gcp_credentials_json, cloudflare_api_token,
+#            yc_service_account_key_json are sensitive — keep them out of VCS.
+#            The Proxmox API token is not a variable: export
+#            PROXMOX_VE_API_TOKEN before running tofu.
 
 env_slug = "mini-site"
 
@@ -45,6 +46,19 @@ k3s_version       = "v1.33.0+k3s1"
 cluster_cidrs     = ["10.42.0.0/16", "10.43.0.0/16"]
 api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 
+# The EasyTier host mesh the one k3s cluster runs on (hub = k3s server, edges =
+# agents). Mesh addresses are explicit: one per node inside subnet, never
+# derived, so adding or removing an edge never shifts another node's address.
+# interface (mesh0), mtu (1380) and port (11010) default to the stand's values.
+# network_secret_file is an absolute controller path to the mesh secret (at
+# least 16 printable ASCII characters, no whitespace): read by the collection
+# on the controller only, never by tofu — keep it outside VCS, umask 077.
+host_mesh = {
+  hub_mesh_address    = "10.200.0.10"
+  subnet              = "10.200.0.0/24"
+  network_secret_file = "/home/operator/.garuda-stand/mesh/secret"
+}
+
 # GCP edges boot Ubuntu 26.04 LTS (k3s-bootstrap preflight asserts 26.04).
 # gcp_image = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64"
 
@@ -55,6 +69,17 @@ gcp = {
 gcp_credentials_json = <<EOT
 { "type": "service_account", "project_id": "my-gcp-project" }
 EOT
+
+# Yandex Cloud: required only when an edge has cloud = "yc" (see README "Edge
+# clouds"); leave both unset for a GCP-only site. yc_service_account_key_json
+# is the CONTENT of the service account key file (JSON) — a secret. tfvars
+# cannot call file(): paste the content as a heredoc (like gcp_credentials_json
+# above), or leave it out and export TF_VAR_yc_service_account_key_json.
+# yc = { folder_id = "my-yc-folder-id" }
+# yc_service_account_key_json = <<EOT
+# { "service_account_id": "my-service-account-id", "private_key": "-----BEGIN PRIVATE KEY-----\n..." }
+# EOT
+# yc_image_family = "ubuntu-2604-lts-oslogin"
 
 cloudflare = {
   zone_name = "example.net"
@@ -80,29 +105,35 @@ base_domain     = "example.net"
 
 edges = {
   pt = {
-    machine_type        = "e2-small"
-    boot_disk_gb        = 20
-    region              = "us-central1"
-    zone                = "us-central1-a"
-    fqdn_prefix         = "pt"
-    hub_cidr            = "192.0.2.129/28"
-    peer_cidr           = "192.0.2.130/28"
-    listen_port         = 55820
-    ospf_router_id_hub  = "198.51.100.20"
-    ospf_router_id_peer = "198.51.100.23"
+    machine_type = "e2-small"
+    boot_disk_gb = 20
+    region       = "us-central1"
+    zone         = "us-central1-a"
+    fqdn_prefix  = "pt"
+    mesh_address = "10.200.0.11"
   }
   de = {
-    machine_type        = "e2-small"
-    boot_disk_gb        = 20
-    region              = "europe-west3"
-    zone                = "europe-west3-a"
-    fqdn_prefix         = "de"
-    hub_cidr            = "192.0.2.145/28"
-    peer_cidr           = "192.0.2.146/28"
-    listen_port         = 55821
-    ospf_router_id_hub  = "198.51.100.30"
-    ospf_router_id_peer = "198.51.100.33"
+    machine_type = "e2-small"
+    boot_disk_gb = 20
+    region       = "europe-west3"
+    zone         = "europe-west3-a"
+    fqdn_prefix  = "de"
+    mesh_address = "10.200.0.12"
   }
+  # An edge on Yandex Cloud instead (needs yc and yc_service_account_key_json
+  # above; subnet_id is an existing subnet of an existing YC VPC):
+  # ya = {
+  #   cloud       = "yc"
+  #   boot_disk_gb = 20
+  #   fqdn_prefix  = "ya"
+  #   mesh_address = "10.200.0.13"
+  #   yc = {
+  #     zone      = "ru-central1-d"
+  #     subnet_id = "my-yc-subnet-id"
+  #     cores     = 2
+  #     memory_gb = 4
+  #   }
+  # }
 }
 
 operator_ssh_keys = [

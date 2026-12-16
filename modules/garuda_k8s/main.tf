@@ -49,6 +49,12 @@ resource "kubernetes_namespace_v1" "garuda" {
   lifecycle {
     ignore_changes = [metadata[0].labels]
   }
+
+  # Destroy order: the namespace must finish deleting while the primary CNI
+  # (Kube-OVN) still runs. Without it metrics-server loses its endpoints, the
+  # metrics.k8s.io APIService goes unavailable and the namespace controller
+  # leaves the namespace Terminating.
+  depends_on = [helm_release.kube_ovn]
 }
 
 # garuda-cni installs the Multus DaemonSet. Helm `--wait`

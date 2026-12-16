@@ -15,14 +15,15 @@ output "connection_data_hub" {
   }
 }
 
-# Edge SSH connection bundles (map keyed by edge slug: pt, de, …), brought to
-# the same key-path-only shape (the module would otherwise expose its
-# generated key; with ssh_public_key set it is null already).
+# Edge SSH connection bundles (map keyed by edge slug: pt, de, ya, …; GCP and
+# YC edges alike), brought to the same key-path-only shape (the modules would
+# otherwise expose their generated key; with ssh_public_key set it is null
+# already).
 output "connection_data_edges" {
   description = "Per-edge SSH connection bundles (keyed by edge slug, user garuda, stand key by path)."
   sensitive   = true
   value = {
-    for k, m in module.gcp_edges : k => merge(m.connection_data, {
+    for k, m in local.edge_modules : k => merge(m.connection_data, {
       user                 = "garuda"
       ssh_private_key_file = var.ssh_private_key_file
       ssh_private_key      = null
@@ -75,11 +76,34 @@ output "routeros" {
   value       = var.routeros_enabled ? var.routeros : null
 }
 
+# The EasyTier host mesh the one k3s cluster runs on — the same contract as
+# examples/local-stand/infra output "mesh": mini-site/garuda checks its
+# one_cluster against it (infra_mesh) and the e2e suite uses the same values.
+output "mesh" {
+  description = "The host mesh the k3s cluster runs on: {interface, mtu, port, subnet, hub_ip, nodes = {<name> = {address, underlay_ip, underlay_interface}}}."
+  value       = local.mesh
+}
+
 # --- Testing-only outputs ------------------------------------------------
-# Expose the per-node k3s-bootstrap wiring so terraform tests can assert the
-# host/host_generation/extra_packages contract without reaching into the
-# runner modules, which have no outputs.
+# Expose the wiring of the runner modules (they have no outputs of their own)
+# so terraform tests can assert the contracts above without reaching into
+# module call inputs, which OpenTofu tests cannot reference.
 output "test_k3s_bootstrap_nodes" {
-  description = "Internal: per-node k3s-bootstrap wiring (host, host_generation, extra_packages). Testing use only."
+  description = "Internal: per-node bootstrap wiring (host, host_generation, node_type, extra_packages). Testing use only."
   value       = local.k3s_nodes
+}
+
+output "test_k3s_host_vars" {
+  description = "Internal: host-step vars per node, exactly as passed to module.k3s_host. Testing use only."
+  value       = local.k3s_host_vars
+}
+
+output "test_mesh_peers" {
+  description = "Internal: mesh peers per node (public addresses of the other nodes). Testing use only."
+  value       = local.mesh_peers
+}
+
+output "test_k3s_config" {
+  description = "Internal: k3s config.yaml keys per node. Testing use only."
+  value       = local.k3s_config
 }

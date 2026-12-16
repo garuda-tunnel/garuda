@@ -6,14 +6,6 @@ mock_provider "tls" {}
 mock_provider "dns" {}
 mock_provider "helm" {}
 mock_provider "kubernetes" {}
-mock_provider "helm" {
-  alias    = "edge"
-  for_each = var.edges
-}
-mock_provider "kubernetes" {
-  alias    = "edge"
-  for_each = var.edges
-}
 mock_provider "helm" { alias = "hub" }
 mock_provider "kubernetes" { alias = "hub" }
 
@@ -26,24 +18,7 @@ variables {
     instance_token = "mock-hub",
   }
 
-  connection_data_edges = {
-    pt = {
-      host           = "192.0.2.2", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-pt",
-    }
-    de = {
-      host           = "192.0.2.3", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-de",
-    }
-  }
-
   cloudflare_hub = { zone_id = "fixture-zone", record_name = "hub.example.net" }
-  cloudflare_edges = {
-    pt = { zone_id = "fixture-zone", record_name = "pt.example.net" }
-    de = { zone_id = "fixture-zone", record_name = "de.example.net" }
-  }
 
   routeros = {
     hostname = "routeros-example", management_host = "203.0.113.1",
@@ -59,30 +34,24 @@ variables {
   hub_fqdn_prefix = "hub"
   base_domain     = "example.net"
 
+  # The edge key is the node's k3s name; the only field is the router-id of the
+  # node's border-router (the egress next-hop of that role).
   edges = {
-    pt = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "us-central1"
-      zone                = "us-central1-a"
-      fqdn_prefix         = "pt"
-      hub_cidr            = "192.0.2.129/28"
-      peer_cidr           = "192.0.2.130/28"
-      listen_port         = 55820
-      ospf_router_id_hub  = "198.51.100.20"
-      ospf_router_id_peer = "198.51.100.23"
-    }
-    de = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "europe-west3"
-      zone                = "europe-west3-a"
-      fqdn_prefix         = "de"
-      hub_cidr            = "192.0.2.145/28"
-      peer_cidr           = "192.0.2.146/28"
-      listen_port         = 55821
-      ospf_router_id_hub  = "198.51.100.30"
-      ospf_router_id_peer = "198.51.100.33"
+    pt = { ospf_router_id_peer = "198.51.100.23" }
+    de = { ospf_router_id_peer = "198.51.100.33" }
+  }
+
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  infra_mesh = {
+    interface = "mesh0"
+    mtu       = 1380
+    port      = 11010
+    subnet    = "10.200.0.0/24"
+    hub_ip    = "10.200.0.10"
+    nodes = {
+      hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+      pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+      de  = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
     }
   }
 
@@ -124,17 +93,12 @@ run "ipt_server_garuda_guest_router_id" {
 run "pt_default_originate_via_garuda_guest" {
   command = plan
 
-  # Prod ground truth (2026-06-25-vxxlcx-prod-frr-ground-truth.md Q4): edge WireGuard
-  # workloads do NOT originate a default route — ONLY ipt-server (transit-provider) does.
-  # Neither the hub side nor the edge side of pt emits a default-originate annotation.
+  # Prod ground truth (2026-06-25-vxxlcx-prod-frr-ground-truth.md Q4): edge
+  # workloads do NOT originate a default route — ONLY ipt-server
+  # (transit-provider) does. An edge's border-router emits no default-originate.
   assert {
-    condition     = !contains(keys(module.garuda_guest_wireguard_kube_hub["pt"].annotations), "net.garuda-tunnel/default-originate")
-    error_message = "pt hub-side garuda_guest must NOT emit default-originate annotation (profile default)"
-  }
-
-  assert {
-    condition     = !contains(keys(module.garuda_guest_wireguard_kube_edge["pt"].annotations), "net.garuda-tunnel/default-originate")
-    error_message = "pt edge-side garuda_guest must NOT emit default-originate (prod: only ipt-server originates the default)"
+    condition     = !contains(keys(module.garuda_guest_border_router_edge["pt"].annotations), "net.garuda-tunnel/default-originate")
+    error_message = "pt border-router garuda_guest must NOT emit default-originate (prod: only ipt-server originates the default)"
   }
 }
 

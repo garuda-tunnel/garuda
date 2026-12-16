@@ -1,5 +1,5 @@
 resource "google_compute_address" "edge" {
-  for_each     = var.edges
+  for_each     = local.gcp_edges
   name         = "garuda-${var.env_slug}-${replace(each.key, "_", "-")}-ext"
   project      = var.gcp.project_id
   region       = each.value.region
@@ -11,7 +11,7 @@ resource "google_compute_address" "edge" {
 }
 
 module "gcp_edges" {
-  for_each = var.edges
+  for_each = local.gcp_edges
 
   source = "./modules/gcp_compute_host"
 
@@ -36,7 +36,8 @@ module "gcp_edges" {
 
   external_address = google_compute_address.edge[each.key]
 
-  # default_ingress opens TCP 22/80/443, UDP 0-65535, ICMP — covers WireGuard.
+  # default_ingress opens TCP 22/80/443, UDP 0-65535, ICMP — covers the
+  # EasyTier mesh port (peers dial UDP host_mesh.port) and WireGuard user tunnels.
   default_ingress = true
 
   labels = {

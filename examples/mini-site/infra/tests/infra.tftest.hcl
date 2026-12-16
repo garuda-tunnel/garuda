@@ -1,11 +1,16 @@
-# Tests for examples/mini-site/infra/ unit (GCP edges, Proxmox hub and client).
-# Validates GCP address migration destinations, hub/client VMs, per-node k3s wiring,
-# key-path-only connection bundles and Cloudflare DNS record scope.
+# Tests for examples/mini-site/infra/ unit (GCP or Yandex Cloud edges, Proxmox
+# hub and client). Validates GCP address migration destinations, the YC edge
+# wiring, hub/client VMs, the host step of the one-cluster path (k3s-bootstrap
+# wiring), key-path-only connection bundles and Cloudflare DNS record scope.
+# The mesh and the k3s cluster composition are tested in
+# tests/mesh.tftest.hcl; the GCP-only plan against the real yandex provider
+# in tests/provider.tftest.hcl.
 # Uses mock providers and plan-only runs — no real cloud credentials or
 # host changes. The ansible-role chain has no outputs to override.
 
 mock_provider "proxmox" {}
 mock_provider "google" {}
+mock_provider "yandex" {}
 mock_provider "cloudflare" {}
 mock_provider "routeros" {}
 mock_provider "tls" {}
@@ -64,35 +69,38 @@ variables {
   cluster_cidrs     = ["10.42.0.0/16", "10.43.0.0/16"]
   api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 
+  host_mesh = {
+    hub_mesh_address    = "10.200.0.10"
+    subnet              = "10.200.0.0/24"
+    network_secret_file = "/tmp/mini-site-tests-mesh/secret"
+  }
+
   gcp = {
     project_id = "my-gcp-project"
   }
   gcp_credentials_json = "{}"
 
+  # Fake ids only: the yandex provider is mocked and never dials.
+  yc                          = { folder_id = "b1gfixturefolder" }
+  yc_service_account_key_json = "{}"
+  yc_image_family             = "ubuntu-2604-lts-oslogin"
+
   edges = {
     pt = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "us-central1"
-      zone                = "us-central1-a"
-      fqdn_prefix         = "pt"
-      hub_cidr            = "192.0.2.129/28"
-      peer_cidr           = "192.0.2.130/28"
-      listen_port         = 55820
-      ospf_router_id_hub  = "198.51.100.20"
-      ospf_router_id_peer = "198.51.100.23"
+      machine_type = "e2-small"
+      boot_disk_gb = 20
+      region       = "us-central1"
+      zone         = "us-central1-a"
+      fqdn_prefix  = "pt"
+      mesh_address = "10.200.0.11"
     }
     de = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "europe-west3"
-      zone                = "europe-west3-a"
-      fqdn_prefix         = "de"
-      hub_cidr            = "192.0.2.145/28"
-      peer_cidr           = "192.0.2.146/28"
-      listen_port         = 55821
-      ospf_router_id_hub  = "198.51.100.30"
-      ospf_router_id_peer = "198.51.100.33"
+      machine_type = "e2-small"
+      boot_disk_gb = 20
+      region       = "europe-west3"
+      zone         = "europe-west3-a"
+      fqdn_prefix  = "de"
+      mesh_address = "10.200.0.12"
     }
   }
 
@@ -111,15 +119,194 @@ variables {
   operator_ssh_keys = ["operator:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample operator@example"]
 }
 
-run "no_yandex" {
-  # No yandex mock_provider is declared: a plan that succeeds here proves the
-  # unit carries no yandex provider requirement (no YC resources remain).
+# Validates: an edge with cloud = "yc" is built on Yandex Cloud — a caller-owned
+#   zonal external address (prevent_destroy, as the GCP one) and the
+#   yc_compute_host module with the stand key and operator keys — and never on
+#   GCP; GCP edges beside it are untouched.
+# Code: yc.tf::yandex_vpc_address.edge, module.yc_edges; gcp.tf::module.gcp_edges (cloud filter).
+# Assertion: yandex_vpc_address.edge and module.yc_edges hold exactly ["ya"];
+#   module.gcp_edges and google_compute_address.edge exactly ["pt"]; the YC
+#   address is zonal in the edge's zone and deletion-protected; the YC VM
+#   takes the edge's yc block, the mini-site SSH user and the stand +
+#   operator keys.
+# Method: Plan with edges = { pt (gcp), ya (yc) } and mock providers.
+run "yc_edge_planned" {
   command = plan
 
-  assert {
-    condition     = length(keys(output.connection_data_edges)) == 2
-    error_message = "connection_data_edges must carry exactly the two GCP edges"
+  variables {
+    edges = {
+      pt = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.0.11"
+      }
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
   }
+
+  assert {
+    condition     = toset(keys(yandex_vpc_address.edge)) == toset(["ya"]) && toset(keys(module.yc_edges)) == toset(["ya"])
+    error_message = "the yc edge alone must get a YC address and a yc_compute_host instance"
+  }
+
+  assert {
+    condition     = toset(keys(google_compute_address.edge)) == toset(["pt"]) && toset(keys(module.gcp_edges)) == toset(["pt"])
+    error_message = "a yc edge must never be planned on GCP (the gcp resources filter on cloud == \"gcp\")"
+  }
+
+  assert {
+    condition     = toset(keys(output.connection_data_edges)) == toset(["pt", "ya"])
+    error_message = "connection_data_edges must carry the GCP and the YC edge alike"
+  }
+
+  assert {
+    condition     = yandex_vpc_address.edge["ya"].external_ipv4_address[0].zone_id == "ru-central1-d" && yandex_vpc_address.edge["ya"].deletion_protection == true
+    error_message = "the YC address must be zonal in the edge's zone and protected from deletion on the YC side (prevent_destroy guards tofu destroy only)"
+  }
+
+  assert {
+    condition = alltrue([
+      module.yc_edges["ya"].zone == "ru-central1-d",
+      module.yc_edges["ya"].subnet_id == "b1gfixturesubnet",
+      module.yc_edges["ya"].ssh_user == "ubuntu",
+      module.yc_edges["ya"].platform_id == "standard-v3",
+    ])
+    error_message = "the YC VM must take the edge's yc block (zone, subnet) and the mini-site SSH user"
+  }
+
+  # can(regex(...)) keeps the sensitive metadata out of the failure output.
+  assert {
+    condition     = can(regex("^${var.operator_ssh_keys[0]}\\nubuntu:${trimspace(file("tests/ssh_public_key.pub"))}$", module.yc_edges["ya"].test_ssh_keys_metadata))
+    error_message = "the YC VM must seed the operator keys and the stand key for ubuntu, like the GCP edges"
+  }
+}
+
+# Validates: the per-cloud required fields are enforced at plan time — a GCP
+#   edge without machine_type/region/zone, a yc edge without its yc object, a
+#   yc edge without var.yc and a yc edge without the YC service-account key
+#   all fail naming the variable.
+# Code: variables.tf::var.edges, var.yc, var.yc_service_account_key_json validation.
+# Assertion: plan fails on var.edges for the first two, on var.yc for the third
+#   and on var.yc_service_account_key_json for the fourth.
+# Method: Four plans with expect_failures.
+run "gcp_edge_requires_machine_type" {
+  command = plan
+
+  variables {
+    edges = {
+      pt = {
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.0.11"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.edges,
+  ]
+}
+
+run "yc_edge_requires_yc_object" {
+  command = plan
+
+  variables {
+    edges = {
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.edges,
+  ]
+}
+
+run "yc_edge_requires_folder" {
+  command = plan
+
+  variables {
+    yc = null
+    edges = {
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
+  }
+
+  expect_failures = [
+    var.yc,
+  ]
+}
+
+run "yc_edge_requires_sa_key" {
+  command = plan
+
+  variables {
+    yc_service_account_key_json = null
+    edges = {
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
+  }
+
+  expect_failures = [
+    var.yc_service_account_key_json,
+  ]
+}
+
+run "edge_rejects_unknown_cloud" {
+  command = plan
+
+  variables {
+    edges = {
+      pt = {
+        cloud        = "aws"
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.0.11"
+      }
+    }
+  }
+
+  expect_failures = [
+    var.edges,
+  ]
 }
 
 run "vms_in_pool" {
@@ -176,16 +363,12 @@ run "edges_reject_reserved_slug_hub" {
   variables {
     edges = {
       hub = {
-        machine_type        = "e2-small"
-        boot_disk_gb        = 20
-        region              = "us-central1"
-        zone                = "us-central1-a"
-        fqdn_prefix         = "hub-edge"
-        hub_cidr            = "192.0.2.161/28"
-        peer_cidr           = "192.0.2.162/28"
-        listen_port         = 51822
-        ospf_router_id_hub  = "198.51.100.40"
-        ospf_router_id_peer = "198.51.100.43"
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "hub-edge"
+        mesh_address = "10.200.0.11"
       }
     }
   }
@@ -201,16 +384,12 @@ run "edges_reject_reserved_slug_client" {
   variables {
     edges = {
       client = {
-        machine_type        = "e2-small"
-        boot_disk_gb        = 20
-        region              = "europe-west3"
-        zone                = "europe-west3-a"
-        fqdn_prefix         = "client-edge"
-        hub_cidr            = "192.0.2.177/28"
-        peer_cidr           = "192.0.2.178/28"
-        listen_port         = 51823
-        ospf_router_id_hub  = "198.51.100.50"
-        ospf_router_id_peer = "198.51.100.53"
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "europe-west3"
+        zone         = "europe-west3-a"
+        fqdn_prefix  = "client-edge"
+        mesh_address = "10.200.0.11"
       }
     }
   }
@@ -220,65 +399,21 @@ run "edges_reject_reserved_slug_client" {
   ]
 }
 
-# 51820/51821 are flannel wireguard-native's UDP ports on every k3s node; a
-# tunnel hostPort there DNAT-steals flannel's packets, so both must be rejected.
-run "edges_reject_flannel_wg_port_51820" {
+# Validates: the host step (k3s-bootstrap) reaches exactly the cluster nodes
+#   and the test client, with each host's own generation token and the hub's
+#   guest agent — the wiring the mesh and k3s steps build on.
+# Code: k3s.tf::local.keyscan_targets, local.k3s_nodes, local.k3s_hosts.
+# Assertion: three nodes (hub + one per edge), no client among them; four
+#   keyscan targets including the client; hub host/generation from the Proxmox
+#   VM, edge hosts/generations from the GCP instances; qemu-guest-agent on the
+#   hub alone.
+# Method: Plan with mock providers. Asserts the wiring map (output.test_k3s_bootstrap_nodes), not module inputs: OpenTofu tests cannot reference module call arguments.
+run "bootstrap_host_step_wiring" {
   command = plan
 
-  variables {
-    edges = {
-      out1 = {
-        machine_type        = "e2-small"
-        boot_disk_gb        = 20
-        region              = "us-central1"
-        zone                = "us-central1-a"
-        fqdn_prefix         = "out1"
-        hub_cidr            = "192.0.2.129/28"
-        peer_cidr           = "192.0.2.130/28"
-        listen_port         = 51820
-        ospf_router_id_hub  = "198.51.100.20"
-        ospf_router_id_peer = "198.51.100.23"
-      }
-    }
-  }
-
-  expect_failures = [
-    var.edges,
-  ]
-}
-
-run "edges_reject_flannel_wg_port_51821" {
-  command = plan
-
-  variables {
-    edges = {
-      out1 = {
-        machine_type        = "e2-small"
-        boot_disk_gb        = 20
-        region              = "us-central1"
-        zone                = "us-central1-a"
-        fqdn_prefix         = "out1"
-        hub_cidr            = "192.0.2.129/28"
-        peer_cidr           = "192.0.2.130/28"
-        listen_port         = 51821
-        ospf_router_id_hub  = "198.51.100.20"
-        ospf_router_id_peer = "198.51.100.23"
-      }
-    }
-  }
-
-  expect_failures = [
-    var.edges,
-  ]
-}
-
-run "bootstrap_per_node" {
-  command = plan
-
-  # Asserts the wiring map (local.k3s_nodes via output.test_k3s_bootstrap_nodes), not the arguments actually passed to module.k3s: OpenTofu tests cannot reference module call inputs.
   assert {
     condition     = length(keys(output.test_k3s_bootstrap_nodes)) == 3
-    error_message = "exactly three k3s nodes: hub + one per edge"
+    error_message = "exactly three cluster nodes: hub + one per edge"
   }
 
   assert {
@@ -361,6 +496,56 @@ run "no_key_content" {
   }
 }
 
+# Validates: a YC edge's connection bundle is key-path-only too — the module
+#   gets the stand public key, generates no keypair, and the bundle carries the
+#   k3s-bootstrap admin user like every edge.
+# Code: yc.tf::module.yc_edges (ssh_public_key); outputs.tf::output.connection_data_edges.
+# Assertion: connection_data_edges["ya"].ssh_private_key == null, user garuda,
+#   the key by path; the host is the YC edge's public IPv4.
+# Method: Plan with the mixed pt/ya edges and mock providers.
+run "no_key_content_yc_edge" {
+  command = plan
+
+  variables {
+    edges = {
+      pt = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.0.11"
+      }
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.connection_data_edges["ya"].ssh_private_key == null
+    error_message = "a YC edge bundle must not carry key content (the stand key is caller-owned)"
+  }
+
+  assert {
+    condition     = output.connection_data_edges["ya"].ssh_private_key_file == var.ssh_private_key_file && output.connection_data_edges["ya"].user == "garuda"
+    error_message = "a YC edge bundle must be key-path-only with user garuda"
+  }
+
+  assert {
+    condition     = output.connection_data_edges["ya"].host == module.yc_edges["ya"].public_ipv4
+    error_message = "a YC edge bundle must point at the edge's public IPv4"
+  }
+}
+
 run "dns_scope" {
   command = plan
 
@@ -372,6 +557,11 @@ run "dns_scope" {
   assert {
     condition     = alltrue([for k, r in cloudflare_record.edges : r.name == "${var.edges[k].fqdn_prefix}.${var.base_domain}"])
     error_message = "every edge record must be inside the stand base_domain"
+  }
+
+  assert {
+    condition     = alltrue([for k, r in cloudflare_record.edges : r.content == module.gcp_edges[k].public_ipv4]) && cloudflare_record.hub.content == var.proxmox.hub.address
+    error_message = "records must point at the public addresses the nodes are reached on (the mesh underlay)"
   }
 }
 

@@ -5,14 +5,6 @@ mock_provider "tls" {}
 mock_provider "dns" {}
 mock_provider "helm" {}
 mock_provider "kubernetes" {}
-mock_provider "helm" {
-  alias    = "edge"
-  for_each = var.edges
-}
-mock_provider "kubernetes" {
-  alias    = "edge"
-  for_each = var.edges
-}
 mock_provider "helm" { alias = "hub" }
 mock_provider "kubernetes" { alias = "hub" }
 
@@ -23,9 +15,7 @@ variables {
     host     = "192.0.2.1", user = "operator", connection = "ssh", network_os = "linux",
     password = null, ssh_private_key_file = null, ssh_private_key = null, instance_token = "mock-hub",
   }
-  connection_data_edges = {}
-  cloudflare_hub        = { zone_id = "fixture-zone", record_name = "hub.example.net" }
-  cloudflare_edges      = {}
+  cloudflare_hub = { zone_id = "fixture-zone", record_name = "hub.example.net" }
 
   routeros_enabled     = false
   routeros             = null
@@ -36,12 +26,22 @@ variables {
   firezone_oidc_enabled = false
   ospf_router_ids       = { firezone = "198.51.100.22", ipt_server = "198.51.100.99" }
 
-  backbone_subnet         = "192.0.2.0/26"
-  border_subnet           = "192.0.2.64/26"
-  firezone_client_subnet  = "198.51.100.128/25"
-  hub_fqdn_prefix         = "hub"
-  base_domain             = "example.net"
-  edges                   = {}
+  backbone_subnet        = "192.0.2.0/26"
+  border_subnet          = "192.0.2.64/26"
+  firezone_client_subnet = "198.51.100.128/25"
+  hub_fqdn_prefix        = "hub"
+  base_domain            = "example.net"
+  # No edges: the mesh holds the hub only (a RouterOS-only site).
+  edges       = {}
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  infra_mesh = {
+    interface = "mesh0"
+    mtu       = 1380
+    port      = 11010
+    subnet    = "10.200.0.0/24"
+    hub_ip    = "10.200.0.10"
+    nodes     = { hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" } }
+  }
   border_router           = { router_id = "198.51.100.50" }
   ipt_routes_germany_nets = []
 

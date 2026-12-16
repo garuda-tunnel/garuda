@@ -23,8 +23,10 @@ mythology — Garuda transports traffic across isolated realms and boundaries.
 ## Key use-cases
 
 **Mesh with failover.** Branches, data centers, or individual servers connect
-through a mesh of encrypted WireGuard tunnels. OSPF runs on top, so when a tunnel
-or a node goes down the remaining peers reconverge without operator action.
+through a geo-distributed mesh: the hub and the egress edges are nodes of one k3s
+cluster joined over a host mesh (EasyTier), RouterOS branches and end users join
+over WireGuard tunnels. OSPF runs on top, so when a tunnel or a node goes down
+the remaining peers reconverge without operator action.
 
 **Geo and domain based traffic distribution.** The `ipt_server` daemon watches DNS
 and source traffic, marks packets with `fwmark`, and routes them through the egress

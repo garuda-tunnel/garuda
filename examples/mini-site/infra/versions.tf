@@ -11,6 +11,12 @@ terraform {
       source  = "hashicorp/google"
       version = ">= 5.0"
     }
+    # Same source and constraint as modules/yc_compute_host (the only yandex
+    # consumer): the provider is published on registry.terraform.io only.
+    yandex = {
+      source  = "registry.terraform.io/yandex-cloud/yandex"
+      version = ">= 0.130.0"
+    }
     cloudflare = {
       source  = "cloudflare/cloudflare"
       version = ">= 4.40.0, < 5.0.0"

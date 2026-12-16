@@ -1,8 +1,7 @@
-# Validates the opt-in one-cluster topology (var.one_cluster): the per-node
-# WireGuard edges disappear, a bare border-router per edge runs on the hub
-# provider pair pinned to its node, hub workloads are pinned to the hub node,
-# and egress roles resolve to the edge border-router router-ids. The default
-# (one_cluster = null) must plan today's topology unchanged (spec N1).
+# Validates the one-cluster topology: a bare border-router per edge runs on the
+# hub provider pair pinned to its node, hub workloads are pinned to the hub
+# node, and egress roles resolve to the edge border-router router-ids. The
+# mesh precondition is covered by infra_mesh.tftest.hcl.
 
 mock_provider "routeros" {}
 mock_provider "wireguard" {}
@@ -10,14 +9,6 @@ mock_provider "tls" {}
 mock_provider "dns" {}
 mock_provider "helm" {}
 mock_provider "kubernetes" {}
-mock_provider "helm" {
-  alias    = "edge"
-  for_each = var.edges
-}
-mock_provider "kubernetes" {
-  alias    = "edge"
-  for_each = var.edges
-}
 mock_provider "helm" { alias = "hub" }
 mock_provider "kubernetes" { alias = "hub" }
 
@@ -30,24 +21,7 @@ variables {
     instance_token = "mock-hub",
   }
 
-  connection_data_edges = {
-    pt = {
-      host           = "192.0.2.2", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-pt",
-    }
-    de = {
-      host           = "192.0.2.3", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-de",
-    }
-  }
-
   cloudflare_hub = { zone_id = "fixture-zone", record_name = "hub.example.net" }
-  cloudflare_edges = {
-    pt = { zone_id = "fixture-zone", record_name = "pt.example.net" }
-    de = { zone_id = "fixture-zone", record_name = "de.example.net" }
-  }
 
   routeros = {
     hostname = "routeros-example", management_host = "203.0.113.1",
@@ -66,30 +40,24 @@ variables {
   hub_fqdn_prefix = "hub"
   base_domain     = "example.net"
 
+  # The edge key is the node's k3s name; the only field is the router-id of the
+  # node's border-router (the egress next-hop of that role).
   edges = {
-    pt = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "us-central1"
-      zone                = "us-central1-a"
-      fqdn_prefix         = "pt"
-      hub_cidr            = "192.0.2.129/28"
-      peer_cidr           = "192.0.2.130/28"
-      listen_port         = 55820
-      ospf_router_id_hub  = "198.51.100.20"
-      ospf_router_id_peer = "198.51.100.23"
-    }
-    de = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "europe-west3"
-      zone                = "europe-west3-a"
-      fqdn_prefix         = "de"
-      hub_cidr            = "192.0.2.145/28"
-      peer_cidr           = "192.0.2.146/28"
-      listen_port         = 55821
-      ospf_router_id_hub  = "198.51.100.30"
-      ospf_router_id_peer = "198.51.100.33"
+    pt = { ospf_router_id_peer = "198.51.100.23" }
+    de = { ospf_router_id_peer = "198.51.100.33" }
+  }
+
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  infra_mesh = {
+    interface = "mesh0"
+    mtu       = 1380
+    port      = 11010
+    subnet    = "10.200.0.0/24"
+    hub_ip    = "10.200.0.10"
+    nodes = {
+      hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+      pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+      de  = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
     }
   }
 
@@ -119,130 +87,19 @@ variables {
   host_lans = { hub = "10.210.0.0/24", pt = "10.211.0.0/24" }
 }
 
-# Validates: one_cluster = null keeps today's per-node clusters byte-for-byte
-# (spec N1): the same module instance sets, the same MTU, the same egress
-# gateways, one shared host-LAN ConfigMap name and no node pins.
-# Code: main.tf (all for_each module blocks), locals.tf (mtu_policy, host_lan_configmap,
-#   pinning_egress, role_gw), modules/garuda_guest (node).
-# Assertion: per-edge module keys are ["de","pt"], module.border_router_edge is
-#   empty, site_mtu 1330, edge gw = peer address, ConfigMap "frr-host-lan"
-#   everywhere, no net.garuda-tunnel/node annotation.
-# Method: Plan with defaults and inspect module keys, locals and outputs.
-run "default_topology_unchanged" {
-  command = plan
-
-  assert {
-    condition     = keys(module.garuda_k8s) == ["de", "pt"]
-    error_message = "default topology keeps one garuda_k8s cluster per edge"
-  }
-
-  assert {
-    condition     = keys(module.wireguard_kube_edge) == ["de", "pt"]
-    error_message = "default topology keeps one edge-side WireGuard deployment per edge"
-  }
-
-  assert {
-    condition     = keys(module.wireguard_kube_hub) == ["de", "pt"]
-    error_message = "default topology keeps one hub-side WireGuard deployment per edge"
-  }
-
-  assert {
-    condition     = length(module.border_router_edge) == 0
-    error_message = "default topology plans no per-edge border-router"
-  }
-
-  assert {
-    condition     = output.mtu_policy.site_mtu == 1330
-    error_message = "default topology keeps site_mtu 1330"
-  }
-
-  assert {
-    condition     = local.role_gw["pt"] == split("/", var.edges.pt.peer_cidr)[0]
-    error_message = "default topology resolves an edge role to the WireGuard peer address"
-  }
-
-  assert {
-    condition     = local.pinning_egress["pt"].gw == split("/", var.edges.pt.peer_cidr)[0]
-    error_message = "default topology keeps pinning_egress edge gw = peer address"
-  }
-
-  assert {
-    condition     = jsonencode(keys(module.garuda_guest_border_router.configmaps)) == jsonencode(["frr-host-lan"])
-    error_message = "default topology keeps the shared host-LAN ConfigMap name frr-host-lan"
-  }
-
-  assert {
-    condition     = jsonencode(keys(module.garuda_guest_wireguard_kube_edge["pt"].configmaps)) == jsonencode(["frr-host-lan"])
-    error_message = "default topology keeps the shared host-LAN ConfigMap name on edges"
-  }
-
-  assert {
-    condition     = !contains(keys(module.garuda_guest_ipt_server_kube.annotations), "net.garuda-tunnel/node")
-    error_message = "default topology pins no workload to a node"
-  }
-
-  assert {
-    condition = alltrue([
-      for m in [module.garuda_guest_firezone_kube, module.garuda_guest_border_router, module.garuda_guest_wireguard_kube_hub["pt"], module.garuda_guest_wireguard_kube_edge["pt"]] : !contains(keys(m.annotations), "net.garuda-tunnel/node")
-    ])
-    error_message = "default topology pins no guest to a node"
-  }
-
-  assert {
-    condition     = module.garuda_guest_border_router.annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-host-lan"
-    error_message = "default topology keeps the hub border-router on frr-host-lan"
-  }
-
-  assert {
-    condition     = local.hub_kube_ovn == null
-    error_message = "default topology keeps the hub on flannel (kube_ovn null)"
-  }
-
-  assert {
-    condition     = jsonencode(local.cert_manager_node_selector) == "{}"
-    error_message = "default topology pins no cert-manager workload to a node"
-  }
-
-  assert {
-    condition     = jsonencode(output.egress_deployments) == jsonencode({ de = "wg-de", pt = "wg-pt", border = "border-router" })
-    error_message = "default topology reports the wg-<edge> deployments as egress"
-  }
-}
-
-# Validates: one_cluster set collapses the site onto the hub cluster. No edge
-# cluster, no WireGuard tunnel workload; one bare border-router per edge on the
-# hub providers pinned to node <edge>; hub workloads pinned to the hub node;
-# edge egress roles resolve to the edge border-router router-ids.
+# Validates: the site is one bare border-router per edge on the hub providers
+# pinned to node <edge>; hub workloads pinned to the hub node; edge egress
+# roles resolve to the edge border-router router-ids.
 # Code: main.tf (garuda_k8s_hub.kube_ovn, border_router_edge, node = local.hub_node),
-#   locals.tf (wg_edges, br_edges, hub_node, mtu_policy, role_gw, pinning_egress),
+#   locals.tf (br_edges, hub_node, mtu_policy, role_gw, pinning_egress),
 #   outputs.tf (egress_deployments), modules/cnpg_database (node_selector),
 #   modules/cert_manager (node_selector).
-# Assertion: module.garuda_k8s / wireguard_kube_edge / wireguard_kube_hub are empty,
-#   keys(module.border_router_edge) == ["de","pt"], node annotations, role_gw,
-#   site_mtu, egress_deployments, local.hub_kube_ovn, CNPG and cert-manager
-#   node selectors.
-# Method: Plan with one_cluster and inspect module outputs, locals and outputs.
+# Assertion: keys(module.border_router_edge) == ["de","pt"], node annotations,
+#   role_gw, site_mtu, egress_deployments, local.hub_kube_ovn, CNPG and
+#   cert-manager node selectors.
+# Method: Plan and inspect module outputs, locals and outputs.
 run "one_cluster_topology" {
   command = plan
-
-  variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
-  }
-
-  assert {
-    condition     = length(module.garuda_k8s) == 0
-    error_message = "one-cluster mode plans no edge garuda_k8s cluster"
-  }
-
-  assert {
-    condition     = length(module.wireguard_kube_edge) == 0 && length(module.wireguard_kube_hub) == 0 && length(module.wireguard_tunnel) == 0
-    error_message = "one-cluster mode plans no WireGuard tunnel key-pairs or deployments"
-  }
-
-  assert {
-    condition     = length(module.garuda_guest_wireguard_kube_edge) == 0 && length(module.garuda_guest_wireguard_kube_hub) == 0
-    error_message = "one-cluster mode plans no WireGuard guest intent"
-  }
 
   assert {
     condition     = keys(module.border_router_edge) == ["de", "pt"]
@@ -284,6 +141,7 @@ run "one_cluster_topology" {
     error_message = "the hub border-router must be pinned to the hub node"
   }
 
+  # The hub-ros WireGuard guest exists only with RouterOS enabled (the default).
   assert {
     condition     = module.garuda_guest_wireguard_kube_hub_ros[0].annotations["net.garuda-tunnel/node"] == "hub"
     error_message = "the hub-ros WireGuard guest must be pinned to the hub node"
@@ -309,9 +167,8 @@ run "one_cluster_topology" {
     error_message = "one-cluster mode takes site_mtu from one_cluster.pod_mtu"
   }
 
-  # Review Focus 3: host-LAN ConfigMaps are per node in one-cluster mode (all
-  # owner pods share the hub cluster, so one name cannot carry different
-  # routes) and keep the shared name in the default topology.
+  # Host-LAN ConfigMaps are per node: all owner pods share the hub cluster,
+  # so one name cannot carry different routes.
   assert {
     condition     = jsonencode(keys(module.garuda_guest_border_router_edge["pt"].configmaps)) == jsonencode(["frr-host-lan-pt"])
     error_message = "the pt edge border-router must mount its own host-LAN ConfigMap frr-host-lan-pt"
@@ -334,21 +191,21 @@ run "one_cluster_topology" {
 
   assert {
     condition     = module.garuda_guest_border_router_edge["de"].annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-backbone-border-router-de"
-    error_message = "an edge without a host LAN mounts its timer-only ConfigMap in one-cluster mode"
+    error_message = "an edge without a host LAN mounts its timer-only ConfigMap"
   }
 
   # Review Focus 4: the CNPG Cluster is pinned to the hub (its volume is the
   # hub's local-path-retain directory).
   assert {
     condition     = jsonencode(local.firezone_db_node_selector) == jsonencode({ "kubernetes.io/hostname" = "hub" })
-    error_message = "the Firezone database must be pinned to the hub node in one-cluster mode"
+    error_message = "the Firezone database must be pinned to the hub node"
   }
 
   # cert-manager's ACME/DNS traffic must leave from the hub's predictable
   # address, never from an edge node.
   assert {
     condition     = jsonencode(local.cert_manager_node_selector) == jsonencode({ "kubernetes.io/hostname" = "hub" })
-    error_message = "cert-manager must be pinned to the hub node in one-cluster mode"
+    error_message = "cert-manager must be pinned to the hub node"
   }
 
   assert {
@@ -358,22 +215,21 @@ run "one_cluster_topology" {
 
   assert {
     condition     = jsonencode(output.egress_deployments) == jsonencode({ de = "border-router-de", pt = "border-router-pt", border = "border-router" })
-    error_message = "one-cluster mode reports the per-edge border-routers as egress"
+    error_message = "the per-edge border-routers are the egress of their role"
   }
 }
 
-# Validates: one-cluster backbone guests override the rendered 5/15 timers via
-# their single Tier 2 ConfigMap, preserving host-LAN snippets in that same map.
+# Validates: backbone guests override the rendered 5/15 timers via their single
+# Tier 2 ConfigMap, preserving host-LAN snippets in that same map.
 # Code: locals.tf::backbone_guests, guest_frr; main.tf::garuda_guest_*.
 # Assertion: every backbone guest mounts hello 10/dead 40; host-LAN owners keep
 # their existing ConfigMap and route, guests without a LAN get timer-only maps.
 # Method: Plan with RouterOS enabled and both host-LAN and non-host-LAN guests,
 # then inspect actual guest outputs for every speaker in the shared registry.
-run "one_cluster_backbone_timers" {
+run "backbone_timers" {
   command = plan
 
   variables {
-    one_cluster      = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
     routeros_enabled = true
   }
 
@@ -423,12 +279,11 @@ run "one_cluster_backbone_timers" {
 
 # Without a hub LAN, the border-router still needs the same backbone timers
 # as every other speaker; no host-LAN route should be invented.
-run "one_cluster_backbone_timers_without_hub_lan" {
+run "backbone_timers_without_hub_lan" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
-    host_lans   = { pt = "10.211.0.0/24" }
+    host_lans = { pt = "10.211.0.0/24" }
   }
 
   assert {
@@ -443,27 +298,8 @@ run "one_cluster_backbone_timers_without_hub_lan" {
   }
 }
 
-# Validates: per-node clusters retain their existing Tier 2 inputs, including
-# no extra ConfigMap on Firezone/ipt-server and only host-lan.conf on LAN owners.
-# Code: locals.tf::guest_frr, host_lan_frr; main.tf::garuda_guest_*.
-# Assertion: no timer override or extra ConfigMap in default per-node mode.
-# Method: Plan without one_cluster and inspect the effective guest inputs.
-run "default_backbone_timers_unchanged" {
-  command = plan
-
-  assert {
-    condition = (
-      length(module.garuda_guest_ipt_server_kube.configmaps) == 0 &&
-      length(module.garuda_guest_firezone_kube.configmaps) == 0 &&
-      jsonencode(keys(module.garuda_guest_border_router.configmaps["frr-host-lan"])) == jsonencode(["host-lan.conf"]) &&
-      jsonencode(keys(module.garuda_guest_wireguard_kube_edge["pt"].configmaps["frr-host-lan"])) == jsonencode(["host-lan.conf"])
-    )
-    error_message = "default per-node topology must keep its original Tier 2 ConfigMap inputs"
-  }
-}
-
-# Validates: pod_mtu below the WireGuard-in-mesh floor is rejected at the trust
-# boundary (Kube-OVN Geneve needs headroom above 1280).
+# Validates: pod_mtu outside 1280..1420 is rejected at the trust boundary (the
+# IPv6 minimum below, the mesh encapsulation headroom above).
 # Code: variables.tf::one_cluster validation
 # Assertion: Plan fails on var.one_cluster.
 # Method: Plan with pod_mtu = 1279 and expect the variable validation failure.
@@ -477,7 +313,7 @@ run "one_cluster_rejects_small_pod_mtu" {
   expect_failures = [var.one_cluster]
 }
 
-# Validates: pod_mtu above the mesh MTU ceiling is rejected as well.
+# Validates: pod_mtu above 1420 is rejected as well.
 # Code: variables.tf::one_cluster validation
 # Assertion: Plan fails on var.one_cluster with pod_mtu = 1421.
 # Method: Plan and expect the variable validation failure.
@@ -532,17 +368,47 @@ run "one_cluster_rejects_overlong_edge_release_name" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
-    host_lans   = {}
+    host_lans = {}
     edges = {
-      "edge12345678901234567890123456789012345678" = {
-        machine_type       = "e2-small", boot_disk_gb = 20, region = "us-central1",
-        zone               = "us-central1-a", fqdn_prefix = "edge",
-        hub_cidr           = "192.0.2.129/28", peer_cidr = "192.0.2.130/28", listen_port = 55820,
-        ospf_router_id_hub = "198.51.100.20", ospf_router_id_peer = "198.51.100.23",
-      }
+      "edge12345678901234567890123456789012345678" = { ospf_router_id_peer = "198.51.100.23" }
     }
   }
 
   expect_failures = [var.edges]
+}
+
+# Validates: an edge key becomes a nodeSelector label value
+# (kubernetes.io/hostname=<key>), so it must be a DNS-1123 label; a key that
+# is not would only fail at pod admission, after the release is installed.
+# Code: variables.tf::edges validation
+# Assertion: Plan fails on var.edges for an uppercase key.
+# Method: Plan with edges = { "Out1" = ... } and expect the validation failure.
+run "edges_reject_key_that_is_not_a_node_label" {
+  command = plan
+
+  variables {
+    host_lans = {}
+    edges     = { Out1 = { ospf_router_id_peer = "198.51.100.23" } }
+  }
+
+  expect_failures = [var.edges]
+}
+
+# Validates: the edge type carries only what the one-cluster path reads. An
+# entry without hub_cidr, peer_cidr, listen_port or ospf_router_id_hub plans;
+# those fields belonged to the hub↔edge WireGuard tunnel, which no longer
+# exists (Step 4 grep: no reader left in the unit).
+# Code: variables.tf::edges (type)
+# Assertion: Plan succeeds and the edge border-router takes its router-id from
+#   the only field left, ospf_router_id_peer.
+# Method: Plan with minimal edges and inspect the per-edge guest intent.
+run "edges_have_no_tunnel_fields" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k, e in var.edges : module.garuda_guest_border_router_edge[k].annotations["net.garuda-tunnel/router-id"] == e.ospf_router_id_peer
+    ])
+    error_message = "an edge entry needs only ospf_router_id_peer, and its border-router must use it as router-id"
+  }
 }

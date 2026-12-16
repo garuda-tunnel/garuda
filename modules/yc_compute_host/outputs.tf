@@ -64,13 +64,13 @@ output "ssh_user" {
 }
 
 output "ssh_private_key_openssh" {
-  description = "OpenSSH-formatted private key for the module-managed user (always generated)."
-  value       = tls_private_key.admin.private_key_openssh
+  description = "OpenSSH-formatted private key for the module-managed user. Null when ssh_public_key is set (caller-owned key)."
+  value       = one(tls_private_key.admin[*].private_key_openssh)
   sensitive   = true
 }
 
 output "connection_data" {
-  description = "Ansible/Terraform-friendly connection bundle for this host. Matches the connection_data variable type used by Linux workload modules. instance_token = yandex_compute_instance.id, used downstream as an opaque substrate-generation discriminator that forces ansible re-apply on VM recreate."
+  description = "Ansible/Terraform-friendly connection bundle for this host. Matches the connection_data variable type used by Linux workload modules. instance_token = yandex_compute_instance.id, used downstream as an opaque substrate-generation discriminator that forces ansible re-apply on VM recreate. ssh_private_key is null when the caller supplied ssh_public_key — connect with the caller's key by path instead."
   sensitive   = true
   value = {
     host                 = yandex_compute_instance.this.network_interface[0].nat_ip_address
@@ -79,7 +79,7 @@ output "connection_data" {
     network_os           = "linux"
     password             = null
     ssh_private_key_file = null
-    ssh_private_key      = tls_private_key.admin.private_key_openssh
+    ssh_private_key      = one(tls_private_key.admin[*].private_key_openssh)
     instance_token       = yandex_compute_instance.this.id
   }
 }

@@ -1,5 +1,7 @@
-# Validates computed locals in garuda/ module.
-# Covers ipt_routes, tunnel_facts, firezone_facts.
+# Validates computed locals in the garuda unit.
+# Covers ipt_routes (roles resolved to gateways), the hub kubeconfig path and
+# the garuda_guest intents of the hub workloads. The hub-ros tunnel facts are
+# covered by toggles.tftest.hcl (routeros on/off).
 
 mock_provider "routeros" {}
 mock_provider "wireguard" {}
@@ -7,14 +9,6 @@ mock_provider "tls" {}
 mock_provider "dns" {}
 mock_provider "helm" {}
 mock_provider "kubernetes" {}
-mock_provider "helm" {
-  alias    = "edge"
-  for_each = var.edges
-}
-mock_provider "kubernetes" {
-  alias    = "edge"
-  for_each = var.edges
-}
 mock_provider "helm" { alias = "hub" }
 mock_provider "kubernetes" { alias = "hub" }
 
@@ -27,24 +21,7 @@ variables {
     instance_token = "mock-hub",
   }
 
-  connection_data_edges = {
-    pt = {
-      host           = "192.0.2.2", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-pt",
-    }
-    de = {
-      host           = "192.0.2.3", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-de",
-    }
-  }
-
   cloudflare_hub = { zone_id = "fixture-zone", record_name = "hub.example.net" }
-  cloudflare_edges = {
-    pt = { zone_id = "fixture-zone", record_name = "pt.example.net" }
-    de = { zone_id = "fixture-zone", record_name = "de.example.net" }
-  }
 
   routeros = {
     hostname = "routeros-example", management_host = "203.0.113.1",
@@ -60,30 +37,24 @@ variables {
   hub_fqdn_prefix = "hub"
   base_domain     = "example.net"
 
+  # The edge key is the node's k3s name; the only field is the router-id of the
+  # node's border-router (the egress next-hop of that role).
   edges = {
-    pt = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "us-central1"
-      zone                = "us-central1-a"
-      fqdn_prefix         = "pt"
-      hub_cidr            = "192.0.2.129/28"
-      peer_cidr           = "192.0.2.130/28"
-      listen_port         = 55820
-      ospf_router_id_hub  = "198.51.100.20"
-      ospf_router_id_peer = "198.51.100.23"
-    }
-    de = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "europe-west3"
-      zone                = "europe-west3-a"
-      fqdn_prefix         = "de"
-      hub_cidr            = "192.0.2.145/28"
-      peer_cidr           = "192.0.2.146/28"
-      listen_port         = 55821
-      ospf_router_id_hub  = "198.51.100.30"
-      ospf_router_id_peer = "198.51.100.33"
+    pt = { ospf_router_id_peer = "198.51.100.23" }
+    de = { ospf_router_id_peer = "198.51.100.33" }
+  }
+
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  infra_mesh = {
+    interface = "mesh0"
+    mtu       = 1380
+    port      = 11010
+    subnet    = "10.200.0.0/24"
+    hub_ip    = "10.200.0.10"
+    nodes = {
+      hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+      pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+      de  = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
     }
   }
 
@@ -114,67 +85,6 @@ variables {
   tunnel_path = "tests/fixtures/tunnel-state-hub-pt-de.json"
 }
 
-run "tunnel_facts_structure" {
-  command = plan
-
-  assert {
-    condition     = length(keys(local.tunnel_facts)) == 2
-    error_message = "tunnel_facts must have 2 entries (pt + de)"
-  }
-
-  assert {
-    condition = (
-      contains(keys(local.tunnel_facts), "pt") &&
-      contains(keys(local.tunnel_facts), "de")
-    )
-    error_message = "tunnel_facts keys must be pt and de"
-  }
-
-  assert {
-    condition     = local.tunnel_facts.pt.subnet_cidr == "192.0.2.128/28"
-    error_message = "tunnel_facts[pt].subnet_cidr must be the /28 network of hub_cidr 192.0.2.129/28"
-  }
-}
-
-run "edge_wireguard_self_is_edge_peer" {
-  command = plan
-
-  assert {
-    condition     = module.wireguard_kube_edge["pt"].deployment_name == "wg-pt"
-    error_message = "pt edge wireguard deployment must be wg-pt (self=edge peer)"
-  }
-
-  assert {
-    condition     = module.wireguard_kube_edge["de"].deployment_name == "wg-de"
-    error_message = "de edge wireguard deployment must be wg-de (self=edge peer)"
-  }
-}
-
-run "garuda_guest_edge_wg_intent" {
-  command = plan
-
-  # OSPF intent now lives in garuda_guest modules; validate annotations emitted.
-  assert {
-    condition     = module.garuda_guest_wireguard_kube_edge["pt"].annotations["net.garuda-tunnel/router-id"] == var.edges["pt"].ospf_router_id_peer
-    error_message = "pt edge garuda_guest must emit router-id annotation from ospf_router_id_peer"
-  }
-
-  assert {
-    condition     = module.garuda_guest_wireguard_kube_edge["de"].annotations["net.garuda-tunnel/router-id"] == var.edges["de"].ospf_router_id_peer
-    error_message = "de edge garuda_guest must emit router-id annotation from ospf_router_id_peer"
-  }
-
-  assert {
-    condition     = !contains(keys(module.garuda_guest_wireguard_kube_edge["pt"].annotations), "net.garuda-tunnel/default-originate")
-    error_message = "pt edge garuda_guest must NOT emit default-originate (prod: only ipt-server originates the default)"
-  }
-
-  assert {
-    condition     = module.garuda_guest_wireguard_kube_edge["pt"].labels["net.garuda-tunnel/profile"] == "ospf-router"
-    error_message = "pt edge garuda_guest must emit profile=ospf-router label"
-  }
-}
-
 run "ipt_routes_two_entries" {
   command = plan
 
@@ -189,13 +99,14 @@ run "ipt_routes_two_entries" {
   }
 
   assert {
-    # Terraform maps iterate in lexicographic key order: de < pt.
+    # Terraform maps iterate in lexicographic key order: de < pt. An edge role
+    # resolves to its border-router router-id (the /32 advertised from its node).
     condition = (
-      local.ipt_routes[0].route[0].gw == "192.0.2.146" &&
-      local.ipt_routes[0].route[1].gw == "192.0.2.130" &&
+      local.ipt_routes[0].route[0].gw == var.edges.de.ospf_router_id_peer &&
+      local.ipt_routes[0].route[1].gw == var.edges.pt.ospf_router_id_peer &&
       local.ipt_routes[0].route[2].gw == "198.51.100.50"
     )
-    error_message = "route order must be de gw -> pt gw -> border gw (lexicographic map iteration)"
+    error_message = "route order must be de -> pt -> border, each edge at its border-router router-id (lexicographic map iteration)"
   }
 }
 
@@ -235,32 +146,42 @@ run "regression_catchall_domain_in_ipt_routes" {
 run "hub_tunnel_kubeconfig_path_contract" {
   command = plan
 
+  # One cluster: every kubectl goes to the hub, so connections.hub is the only
+  # entry of the tunnel state this unit reads (the fixture also lists pt, de).
   assert {
     condition     = local.hub_kubeconfig_path == "/var/tmp/garuda-tunnel-fixture/tunnel-data/hub-k3s"
     error_message = "hub_kubeconfig_path must be the materialized file path from local.tunnel.connections.hub.kube_targets.k3s.path"
   }
-
-  assert {
-    condition = (
-      local.edges_kubeconfig_path["pt"] == "/var/tmp/garuda-tunnel-fixture/tunnel-data/pt-k3s" &&
-      local.edges_kubeconfig_path["de"] == "/var/tmp/garuda-tunnel-fixture/tunnel-data/de-k3s"
-    )
-    error_message = "edges_kubeconfig_path[pt|de] must be the materialized file paths from local.tunnel.connections.<edge>.kube_targets.k3s.path"
-  }
 }
 
-run "garuda_guest_hub_wg_intent" {
+# Validates: each edge's border-router guest carries the edge router-id and the
+# ospf-router profile; the annotation is what the MAP turns into the frr
+# sidecar's ROUTER_ID, so a wrong value would duplicate another speaker on the
+# backbone.
+# Code: main.tf::module.garuda_guest_border_router_edge, locals.tf::br_edges
+# Assertion: router-id annotation == edges[<edge>].ospf_router_id_peer, profile
+#   label border, node annotation == the edge key.
+# Method: Plan and inspect the per-edge guest intent.
+run "garuda_guest_edge_border_router_intent" {
   command = plan
 
-  # Hub-side WireGuard OSPF intent now lives in garuda_guest modules.
   assert {
-    condition     = module.garuda_guest_wireguard_kube_hub["pt"].annotations["net.garuda-tunnel/router-id"] == var.edges["pt"].ospf_router_id_hub
-    error_message = "hub-side wg pt garuda_guest must emit router-id from ospf_router_id_hub"
+    condition = alltrue([
+      for k, e in var.edges : module.garuda_guest_border_router_edge[k].annotations["net.garuda-tunnel/router-id"] == e.ospf_router_id_peer
+    ])
+    error_message = "each edge border-router must emit router-id from its edges entry"
   }
 
   assert {
-    condition     = module.garuda_guest_wireguard_kube_hub["de"].annotations["net.garuda-tunnel/router-id"] == var.edges["de"].ospf_router_id_hub
-    error_message = "hub-side wg de garuda_guest must emit router-id from ospf_router_id_hub"
+    condition = alltrue([
+      for k, e in var.edges : module.garuda_guest_border_router_edge[k].labels["net.garuda-tunnel/profile"] == "border"
+    ])
+    error_message = "each edge border-router must emit the border profile label"
+  }
+
+  assert {
+    condition     = !contains(keys(module.garuda_guest_border_router_edge["pt"].annotations), "net.garuda-tunnel/default-originate")
+    error_message = "an edge border-router must NOT emit default-originate (prod: only ipt-server originates the default)"
   }
 }
 

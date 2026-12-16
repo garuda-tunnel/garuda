@@ -1,8 +1,8 @@
 locals {
-  # site_mtu: the WireGuard tunnel overhead (default) or the mesh encapsulation
-  # headroom the infra unit reports as one_cluster.pod_mtu.
+  # site_mtu: the pod MTU that leaves the mesh encapsulation headroom
+  # (one_cluster.pod_mtu, checked against infra_mesh.mtu below).
   mtu_policy = {
-    site_mtu = var.one_cluster == null ? 1330 : var.one_cluster.pod_mtu
+    site_mtu = var.one_cluster.pod_mtu
   }
 
   # Garuda chart version deployed via module.garuda_k8s_*.
@@ -17,102 +17,43 @@ locals {
   }
 }
 
-# --- WireGuard tunnel key-pairs (one tunnel object per edge) ---
-
-module "wireguard_tunnel" {
-  for_each = local.wg_edges
-
-  # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//tunnel?ref=v1.2.0"
-
-  name     = "wg_${each.key}"
-  env_slug = var.env_slug
-  subnet   = local.tunnel_facts[each.key].subnet_cidr
-  peers = {
-    core = {
-      address       = each.value.hub_cidr
-      listen_port   = each.value.listen_port
-      endpoint_host = var.cloudflare_hub.record_name
+# --- one_cluster must describe the cluster infra built ---
+# one_cluster is static (Kube-OVN and the node pins are evaluated before the
+# mesh output is usable), so it is checked against the infra unit's output
+# `mesh` here: a wrong master address or interface names a node that does not
+# exist, a hub_node whose mesh address is not hub_node_ip moves the hub pins to
+# another node, a pod_mtu above mtu - 100 loses the Geneve headroom, an
+# edge whose node is not in the cluster would get a border-router that never
+# schedules, and the hub is not an edge (nodes contains it, so the edge check
+# alone would accept it).
+resource "terraform_data" "mesh_check" {
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        var.one_cluster.hub_node_ip == var.infra_mesh.hub_ip,
+        var.one_cluster.mesh_interface == var.infra_mesh.interface,
+        var.one_cluster.pod_mtu <= var.infra_mesh.mtu - 100,
+        contains(keys(var.infra_mesh.nodes), var.one_cluster.hub_node),
+        try(var.infra_mesh.nodes[var.one_cluster.hub_node].address == var.one_cluster.hub_node_ip, false),
+        !contains(keys(var.edges), var.one_cluster.hub_node),
+      ])
+      error_message = "one_cluster must match the infra mesh (infra output \"mesh\"): hub_node_ip == hub_ip, mesh_interface == interface, pod_mtu <= mtu - 100, hub_node must be a mesh node whose address is hub_node_ip and not an edges key; update the static values to the infra output."
     }
-    edge = {
-      address       = each.value.peer_cidr
-      listen_port   = each.value.listen_port
-      endpoint_host = var.cloudflare_edges[each.key].record_name
+
+    precondition {
+      condition     = alltrue([for k in keys(var.edges) : contains(keys(var.infra_mesh.nodes), k)])
+      error_message = "every edges key is a k3s node name and must be in infra_mesh.nodes; these are not: ${join(", ", [for k in keys(var.edges) : k if !contains(keys(var.infra_mesh.nodes), k)])}."
+    }
+
+    # The hub-ros hostPort is opened on the hub node; on the mesh port its DNAT
+    # would take the UDP packets every agent joins the cluster through.
+    precondition {
+      condition     = !var.routeros_enabled || var.hub_ros.listen_port != var.infra_mesh.port
+      error_message = "hub_ros.listen_port must differ from infra_mesh.port (${var.infra_mesh.port}): the hub-ros hostPort on the hub node would take the EasyTier mesh port. Use another port."
     }
   }
-}
 
-# --- Kubernetes namespace and CNI bootstrap: edges ---
-# One instanced module over var.edges. Each instance receives its own
-# helm.edge[<slug>] / kubernetes.edge[<slug>] provider from providers.tf.
-# Adding a third edge is now a single var.edges (inputs.tfvars.yaml) entry.
-
-module "garuda_k8s" {
-  for_each = local.wg_edges
-  source   = "./modules/garuda_k8s"
-
-  providers = {
-    helm       = helm.edge[each.key]
-    kubernetes = kubernetes.edge[each.key]
-  }
-
-  namespace              = "garuda"
-  backbone_subnet        = var.backbone_subnet
-  border_subnet          = var.border_subnet
-  mtu_policy             = local.mtu_policy
-  pod_reaper_max_unready = var.pod_reaper_max_unready
-  oci_prefix             = var.oci_prefix
-}
-
-# --- garuda_guest intent for edge WireGuard workloads ---
-# Edge wg: ospf-router profile. Edge WireGuard workloads do NOT originate a default
-# route — prod ground truth confirms ONLY ipt-server (transit-provider) originates the
-# default (docs/artifacts/2026-06-25-vxxlcx-prod-frr-ground-truth.md §2 / Q4). The
-# earlier default_originate="true" (disproven spec §14 #7) is removed.
-
-module "garuda_guest_wireguard_kube_edge" {
-  for_each = local.wg_edges
-  source   = "./modules/garuda_guest"
-
-  profile              = "ospf-router"
-  garuda_chart_version = local.garuda_chart_version
-  ospf_router_id       = each.value.ospf_router_id_peer
-  networks             = ["backbone", "border"]
-  mtu_policy           = local.mtu_policy # hash-only: rolls the pods when the border NAD MTU changes
-  interfaces           = module.wireguard_tunnel[each.key].peers["edge"].kernel_ifname
-
-  redistribute        = lookup(local.host_lan_frr, each.key, local.host_lan_frr_none).redistribute
-  frr_extra_configmap = lookup(local.host_lan_frr, each.key, local.host_lan_frr_none).frr_extra_configmap
-  configmaps          = lookup(local.host_lan_frr, each.key, local.host_lan_frr_none).configmaps
-}
-
-# --- WireGuard Kubernetes workloads: edge side (one deployment per edge) ---
-
-module "wireguard_kube_edge" {
-  for_each = local.wg_edges
-  # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
-  # renovate: datasource=docker depName=charts/wireguard
-  chart_version = "4.0.2"
-  oci_prefix    = var.oci_prefix
-
-  providers = {
-    helm       = helm.edge[each.key]
-    kubernetes = kubernetes.edge[each.key]
-  }
-
-  namespace       = module.garuda_k8s[each.key].namespace
-  name            = "wg-${each.key}"
-  self            = module.wireguard_tunnel[each.key].peers["edge"]
-  remote          = module.wireguard_tunnel[each.key].peers["core"]
-  wireguard_image = var.wireguard_image
-  annotations     = module.garuda_guest_wireguard_kube_edge[each.key].annotations
-  labels          = module.garuda_guest_wireguard_kube_edge[each.key].labels
-  configmaps      = module.garuda_guest_wireguard_kube_edge[each.key].configmaps
-  mtu_policy      = local.mtu_policy
-  # No depends_on: module.garuda_k8s[each.key].namespace already builds a
-  # per-edge dependency. A module-wide depends_on=[module.garuda_k8s] would
-  # serialize every edge against every namespace — do NOT add it.
+  input = var.infra_mesh
 }
 
 # --- WireGuard tunnel key-pair for hub-ros (RouterOS <-> hub) ---
@@ -197,52 +138,8 @@ module "garuda_k8s_hub" {
   mtu_policy             = local.mtu_policy
   pod_reaper_max_unready = var.pod_reaper_max_unready
   oci_prefix             = var.oci_prefix
-  # One cluster over the host mesh: Kube-OVN primary CNI; null keeps flannel.
+  # Kube-OVN primary CNI: one cluster over the host mesh.
   kube_ovn = local.hub_kube_ovn
-}
-
-# --- garuda_guest intent for hub-side edge WireGuard workloads (per edge) ---
-# Hub-side wg: ospf-router profile; runs OSPF on backbone + per-edge tunnel iface.
-# No default_originate (hub does not inject a default route into OSPF).
-
-module "garuda_guest_wireguard_kube_hub" {
-  for_each = local.wg_edges
-  source   = "./modules/garuda_guest"
-
-  profile              = "ospf-router"
-  garuda_chart_version = local.garuda_chart_version
-  ospf_router_id       = each.value.ospf_router_id_hub
-  networks             = ["backbone", "border"]
-  mtu_policy           = local.mtu_policy # hash-only: rolls the pods when the border NAD MTU changes
-  interfaces           = "backbone,${module.wireguard_tunnel[each.key].peers["core"].kernel_ifname}"
-}
-
-# --- Hub-side WireGuard kube deployments (one per edge tunnel) ---
-
-module "wireguard_kube_hub" {
-  for_each = local.wg_edges
-  # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//kube?ref=v4.0.2"
-  # renovate: datasource=docker depName=charts/wireguard
-  chart_version = "4.0.2"
-  oci_prefix    = var.oci_prefix
-
-  providers = {
-    helm       = helm.hub
-    kubernetes = kubernetes.hub
-  }
-
-  namespace       = module.garuda_k8s_hub.namespace
-  name            = "wg-${each.key}"
-  self            = module.wireguard_tunnel[each.key].peers["core"]
-  remote          = module.wireguard_tunnel[each.key].peers["edge"]
-  wireguard_image = var.wireguard_image
-  annotations     = module.garuda_guest_wireguard_kube_hub[each.key].annotations
-  labels          = module.garuda_guest_wireguard_kube_hub[each.key].labels
-  configmaps      = module.garuda_guest_wireguard_kube_hub[each.key].configmaps
-  mtu_policy      = local.mtu_policy
-
-  depends_on = [module.garuda_k8s_hub]
 }
 
 # --- garuda_guest intent for hub-ros WireGuard workload ---
@@ -264,7 +161,7 @@ module "garuda_guest_wireguard_kube_hub_ros" {
   frr_extra_configmap = local.guest_frr["wg-hub-ros"].frr_extra_configmap
   configmaps          = local.guest_frr["wg-hub-ros"].configmaps
 
-  # Pin to the hub node in one-cluster mode ("" = no pin).
+  # Pinned to the hub node (the hub is one node among several).
   node = local.hub_node
 }
 
@@ -362,7 +259,7 @@ module "garuda_guest_firezone_kube" {
   frr_extra_configmap = local.guest_frr["firezone"].frr_extra_configmap
   configmaps          = local.guest_frr["firezone"].configmaps
 
-  # Pin to the hub node in one-cluster mode ("" = no pin).
+  # Pinned to the hub node (the hub is one node among several).
   node = local.hub_node
 }
 
@@ -397,7 +294,7 @@ module "firezone_db" {
   database      = "firezone"
   owner         = "firezone"
   storage_class = local.firezone_database.storage_class
-  # One cluster: keep the data volume on the hub node ({} = no pin).
+  # Keep the data volume on the hub node.
   node_selector = local.firezone_db_node_selector
 }
 
@@ -457,7 +354,7 @@ module "garuda_guest_ipt_server_kube" {
   frr_extra_configmap = local.guest_frr["ipt-server"].frr_extra_configmap
   configmaps          = local.guest_frr["ipt-server"].configmaps
 
-  # Pin to the hub node in one-cluster mode ("" = no pin).
+  # Pinned to the hub node (the hub is one node among several).
   node = local.hub_node
 }
 
@@ -513,7 +410,7 @@ module "garuda_guest_border_router" {
   frr_extra_configmap = local.guest_frr["border-router"].frr_extra_configmap
   configmaps          = local.guest_frr["border-router"].configmaps
 
-  # Pin to the hub node in one-cluster mode ("" = no pin).
+  # Pinned to the hub node (the hub is one node among several).
   node = local.hub_node
 }
 
@@ -548,13 +445,11 @@ module "border_router" {
   depends_on = [module.garuda_k8s_hub]
 }
 
-# --- garuda_guest intent for the per-edge border-router workloads (one cluster) ---
-# One cluster only (local.br_edges): the WireGuard pod that used to own an edge's
-# border interface is gone, so a bare border-router on that edge's node takes
-# over. Border profile, host-LAN Tier 2 snippet for its node, pinned to node <k>
-# (the edge key is the node's k3s name). Router-id = ospf_router_id_peer: the
-# per-node topology already advertises this /32 from the edge, so ipt_server
-# keeps the same next-hop for that role.
+# --- garuda_guest intent for the per-edge border-router workloads ---
+# A bare border-router on each edge's node owns that node's border egress.
+# Border profile, host-LAN Tier 2 snippet for its node, pinned to node <k>
+# (the edge key is the node's k3s name). Router-id = ospf_router_id_peer,
+# the next-hop ipt_server uses for that egress role.
 
 module "garuda_guest_border_router_edge" {
   for_each = local.br_edges
@@ -573,7 +468,7 @@ module "garuda_guest_border_router_edge" {
   node = each.key
 }
 
-# --- Per-edge border egress (one cluster; on the hub cluster, pinned to the edge node) ---
+# --- Per-edge border egress (on the hub cluster, pinned to the edge node) ---
 # Same contract as module.border_router, for an edge: owns the node's local
 # border egress (dummy0 /32 advertised via OSPF, default via the discovered
 # border gateway, masquerade) so ipt_server routes that edge's traffic to it

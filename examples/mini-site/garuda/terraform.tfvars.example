@@ -1,7 +1,7 @@
 # Terraform/OpenTofu variable values for examples/mini-site/garuda.
 # Copy this file to terraform.tfvars and fill in your real values.
-# Run infra first; then populate connection_data_* and cloudflare_* from
-# infra outputs (tofu -chdir=../infra output -json > infra-outputs.tfvars.json).
+# Run infra first; then populate connection_data_hub, cloudflare_hub and
+# infra_mesh from infra outputs (tofu -chdir=../infra output -json > infra-outputs.tfvars.json).
 #
 # Sensitive values (routeros_password, firezone_admin_password,
 # firezone_wireguard_private_key, OIDC secrets) must not be stored in VCS. Use
@@ -21,37 +21,9 @@ connection_data_hub = {
   instance_token       = "hub-token-placeholder"
 }
 
-connection_data_edges = {
-  pt = {
-    host                 = "192.0.2.2"
-    user                 = "operator"
-    connection           = "ssh"
-    network_os           = "linux"
-    password             = null
-    ssh_private_key_file = null
-    ssh_private_key      = null
-    instance_token       = "pt-token-placeholder"
-  }
-  de = {
-    host                 = "192.0.2.3"
-    user                 = "operator"
-    connection           = "ssh"
-    network_os           = "linux"
-    password             = null
-    ssh_private_key_file = null
-    ssh_private_key      = null
-    instance_token       = "de-token-placeholder"
-  }
-}
-
 cloudflare_hub = {
   zone_id     = "my-cloudflare-zone-id"
   record_name = "hub.example.net"
-}
-
-cloudflare_edges = {
-  pt = { zone_id = "my-cloudflare-zone-id", record_name = "pt.example.net" }
-  de = { zone_id = "my-cloudflare-zone-id", record_name = "de.example.net" }
 }
 
 routeros = {
@@ -71,31 +43,35 @@ firezone_client_subnet = "10.0.24.0/24"
 hub_fqdn_prefix = "hub"
 base_domain     = "example.net"
 
+# One k3s cluster over the host mesh infra builds. The key of an edges entry is
+# that node's k3s name; ospf_router_id_peer is the router-id of the border-router
+# pinned to that node (a /32 outside backbone_subnet/border_subnet, distinct from
+# every other OSPF router-id). The plan fails if one_cluster and edges do not
+# match the infra output "mesh" (infra_mesh).
+one_cluster = {
+  hub_node       = "hub"
+  hub_node_ip    = "10.200.0.10" # infra output mesh.hub_ip
+  mesh_interface = "mesh0"       # infra output mesh.interface
+  pod_mtu        = 1280          # 1280..1420 and <= mesh.mtu - 100; becomes mtu_policy.site_mtu
+}
+
+# infra output "mesh", as-is (tofu -chdir=../infra output -json mesh).
+infra_mesh = {
+  interface = "mesh0"
+  mtu       = 1380
+  port      = 11010
+  subnet    = "10.200.0.0/24"
+  hub_ip    = "10.200.0.10"
+  nodes = {
+    hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+    pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+    de  = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
+  }
+}
+
 edges = {
-  pt = {
-    machine_type        = "e2-small"
-    boot_disk_gb        = 20
-    region              = "us-central1"
-    zone                = "us-central1-a"
-    fqdn_prefix         = "pt"
-    hub_cidr            = "192.0.2.129/28"
-    peer_cidr           = "192.0.2.130/28"
-    listen_port         = 55820
-    ospf_router_id_hub  = "198.51.100.20"
-    ospf_router_id_peer = "198.51.100.23"
-  }
-  de = {
-    machine_type        = "e2-small"
-    boot_disk_gb        = 20
-    region              = "europe-west3"
-    zone                = "europe-west3-a"
-    fqdn_prefix         = "de"
-    hub_cidr            = "192.0.2.145/28"
-    peer_cidr           = "192.0.2.146/28"
-    listen_port         = 55821
-    ospf_router_id_hub  = "198.51.100.30"
-    ospf_router_id_peer = "198.51.100.33"
-  }
+  pt = { ospf_router_id_peer = "198.51.100.23" }
+  de = { ospf_router_id_peer = "198.51.100.33" }
 }
 
 hub_ros = {

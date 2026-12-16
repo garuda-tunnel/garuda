@@ -1,55 +1,81 @@
-# --- One cluster over the host mesh (opt-in) ---
+# --- The one k3s cluster over the host mesh ---
 variable "one_cluster" {
   description = <<-EOT
-    Collapse the site onto one k3s cluster (the hub), whose nodes are joined
-    over the host mesh (infra output `mesh`). Null (default) keeps today's
-    per-node clusters and the WireGuard tunnels between them.
+    The site is one k3s cluster (the hub), whose nodes are joined over the
+    host mesh the infra unit builds (its output `mesh`, passed here as
+    `infra_mesh`). Static values: Kube-OVN and the node pins need them before
+    the mesh output is readable, so a precondition fails the plan when they
+    disagree with `infra_mesh` (hub_ip, interface, mtu - 100, edge nodes).
 
-    When set: no edge cluster, no WireGuard tunnel key-pairs or deployments;
-    one bare border-router per edge (`border-router-<edge>`) runs on the hub
-    provider pair pinned to node `<edge>` (the edge key MUST be that node's
-    k3s name, at most 39 characters for Helm's border-router-<edge> release);
+    One bare border-router per edge (`border-router-<edge>`) runs on the hub
+    cluster pinned to node `<edge>` (the edge key MUST be that node's k3s
+    name, at most 39 characters for Helm's border-router-<edge> release);
     ipt-server, Firezone, wg-hub-ros (when enabled), the hub border-router and the Firezone
     database are pinned to `hub_node`; the hub garuda_k8s runs in Kube-OVN mode
     (MASTER_NODES = hub_node_ip, IFACE = mesh_interface); `mtu_policy.site_mtu`
-    becomes pod_mtu; ipt_server egress role `<edge>` resolves to that edge's
+    is pod_mtu; ipt_server egress role `<edge>` resolves to that edge's
     `ospf_router_id_peer` (its border-router), `border` keeps the hub
     border-router router-id.
 
-    Rebuild-only switch: k3s nodes cannot be switched between flannel and
-    Kube-OVN in place (the OVN DB remembers node IPs), so flipping this on an
-    existing site needs a cluster rebuild, not an apply.
+    Rebuild-only: a k3s node cannot be switched between flannel and Kube-OVN
+    in place (the OVN DB remembers node IPs), so moving an existing site onto
+    this topology is a cluster rebuild, not an apply.
   EOT
   type = object({
     hub_node       = string # k3s node name of the hub; edge keys are their node names
     hub_node_ip    = string # Kube-OVN MASTER_NODES (the hub's mesh address)
     mesh_interface = string # Kube-OVN networking.IFACE
-    pod_mtu        = number # 1280..1420; becomes mtu_policy.site_mtu
+    pod_mtu        = number # 1280..1420 and <= infra_mesh.mtu - 100; becomes mtu_policy.site_mtu
   })
-  default = null
 
   validation {
     # garuda_guest.node turns it into nodeSelector kubernetes.io/hostname=<node>:
     # a label value, so 63 characters, DNS-1123 label form.
-    condition     = var.one_cluster == null || (can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.one_cluster.hub_node)) && length(var.one_cluster.hub_node) <= 63)
+    condition     = can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", var.one_cluster.hub_node)) && length(var.one_cluster.hub_node) <= 63
     error_message = "one_cluster.hub_node must be the hub's k3s node name: lowercase letters, digits, '-' or '.', starting and ending with an alphanumeric, at most 63 characters."
   }
 
   validation {
     # cidrhost() also accepts IPv6, so the colon check keeps MASTER_NODES IPv4
     # (Kube-OVN's node-to-node Geneve tunnel is IPv4).
-    condition     = var.one_cluster == null || (can(cidrhost("${var.one_cluster.hub_node_ip}/32", 0)) && !strcontains(var.one_cluster.hub_node_ip, ":"))
+    condition     = can(cidrhost("${var.one_cluster.hub_node_ip}/32", 0)) && !strcontains(var.one_cluster.hub_node_ip, ":")
     error_message = "one_cluster.hub_node_ip must be an IPv4 address (Kube-OVN MASTER_NODES)."
   }
 
   validation {
-    condition     = var.one_cluster == null || can(regex("^[a-z][a-z0-9]{0,14}$", var.one_cluster.mesh_interface))
+    condition     = can(regex("^[a-z][a-z0-9]{0,14}$", var.one_cluster.mesh_interface))
     error_message = "one_cluster.mesh_interface must match ^[a-z][a-z0-9]{0,14}$ (a Linux interface name)."
   }
 
   validation {
-    condition     = var.one_cluster == null || (var.one_cluster.pod_mtu >= 1280 && var.one_cluster.pod_mtu <= 1420)
+    condition     = var.one_cluster.pod_mtu >= 1280 && var.one_cluster.pod_mtu <= 1420
     error_message = "one_cluster.pod_mtu must be between 1280 (IPv6 minimum) and 1420 (1500 minus the mesh encapsulation headroom)."
+  }
+}
+
+# --- Host mesh the cluster runs on (infra output `mesh`) ---
+variable "infra_mesh" {
+  description = <<-EOT
+    The infra unit's output `mesh`: { interface, mtu, port, subnet, hub_ip,
+    nodes = { <name> = { address, underlay_ip, underlay_interface } } }.
+    node names are `hub` and the edge keys. Checked against one_cluster and
+    edges by a precondition (main.tf): hub_node_ip == hub_ip, hub_node is the
+    node with that address, mesh_interface == interface, pod_mtu <= mtu - 100
+    (Geneve headroom), and every edges key is a node. Only these facts are read; the map is `any`
+    because infra adds members (port, subnet) this unit does not use.
+  EOT
+  type        = any
+
+  validation {
+    # keys() succeeds only on a map/object: a missing or scalar nodes fails here,
+    # by name, instead of deep inside the precondition.
+    condition = alltrue([
+      can(cidrhost("${var.infra_mesh.hub_ip}/32", 0)),
+      can(regex("^[a-z][a-z0-9]{0,14}$", var.infra_mesh.interface)),
+      can(var.infra_mesh.mtu - 100),
+      can(keys(var.infra_mesh.nodes)),
+    ])
+    error_message = "infra_mesh must be the infra output \"mesh\": hub_ip (IPv4), interface, mtu (number) and nodes (a map keyed by node name)."
   }
 }
 
@@ -111,38 +137,13 @@ variable "connection_data_hub" {
   })
 }
 
-# --- Edge SSH connection bundles from infra/ (map keyed by edge slug) ---
-variable "connection_data_edges" {
-  description = "Per-edge SSH connection bundles (keyed by edge slug)."
-  sensitive   = true
-  type = map(object({
-    host                 = string
-    user                 = string
-    connection           = string
-    network_os           = string
-    password             = optional(string)
-    ssh_private_key_file = optional(string)
-    ssh_private_key      = optional(string)
-    instance_token       = string
-  }))
-}
-
-# --- Cloudflare record for the hub host (used as WG endpoint host) ---
+# --- Cloudflare record for the hub host (RouterOS-side WG endpoint host) ---
 variable "cloudflare_hub" {
-  description = "Cloudflare record facts for hub (FQDN used as WireGuard endpoint)."
+  description = "Cloudflare record facts for hub (FQDN used as the hub-ros WireGuard endpoint)."
   type = object({
     zone_id     = string
     record_name = string
   })
-}
-
-# --- Cloudflare records for edges (keyed by edge slug) ---
-variable "cloudflare_edges" {
-  description = "Cloudflare record facts for edge hosts (keyed by edge slug)."
-  type = map(object({
-    zone_id     = string
-    record_name = string
-  }))
 }
 
 # --- Stand opt-out flags (defaults reproduce the cloud/vpn2 plan) ---
@@ -206,39 +207,40 @@ variable "base_domain" {
   type        = string
 }
 
-# --- Edges map (mirrors infra var.edges; consumed by garuda for WG config) ---
+# --- Edges (mirrors the infra edges: k3s node name -> border-router router-id) ---
 variable "edges" {
-  description = "Map of edge hosts with WireGuard tunnel parameters."
+  description = <<-EOT
+    Map of edge hosts, keyed by node name: each key MUST be that node's k3s
+    node name (DNS-1123 label), at most 39 characters so the Helm release
+    `border-router-<key>` stays within Helm's 53-character limit. A bare
+    border-router per edge is pinned to node <key>; its router-id (advertised
+    into OSPF, the next-hop of the ipt_server egress role <key>) is
+    ospf_router_id_peer, a /32 outside backbone_subnet and border_subnet,
+    distinct from every other OSPF router-id.
+  EOT
   type = map(object({
-    machine_type        = string
-    boot_disk_gb        = number
-    region              = string
-    zone                = string
-    fqdn_prefix         = string
-    hub_cidr            = string
-    peer_cidr           = string
-    listen_port         = number
-    ospf_router_id_hub  = string
     ospf_router_id_peer = string
   }))
   default = {}
 
   validation {
-    condition     = var.one_cluster == null || alltrue([for key in keys(var.edges) : length(key) <= 39])
-    error_message = "one_cluster edge keys must be at most 39 characters: border-router-<key> is a Helm release name (maximum 53)."
+    condition     = alltrue([for key in keys(var.edges) : length(key) <= 39])
+    error_message = "edge keys must be at most 39 characters: border-router-<key> is a Helm release name (maximum 53)."
   }
 
   validation {
-    condition = alltrue([
-      for e in var.edges : e.listen_port != 51820 && e.listen_port != 51821
-    ])
-    error_message = "edges listen_port must not be 51820 or 51821: these are the standard WireGuard ports, which k3s flannel wireguard-native uses on every node, and a tunnel hostPort on them would steal flannel's packets. Use any other port."
+    condition     = alltrue([for key in keys(var.edges) : can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", key))])
+    error_message = "edge keys must be DNS-1123 labels (they become nodeSelector label values kubernetes.io/hostname=<key>)."
   }
 }
 
 # --- Hub-ros WireGuard tunnel (RouterOS ↔ hub) ---
 variable "hub_ros" {
-  description = "WireGuard tunnel parameters for the RouterOS ↔ hub tunnel. Required when routeros_enabled."
+  description = <<-EOT
+    WireGuard tunnel parameters for the RouterOS <-> hub tunnel. Required when
+    routeros_enabled. listen_port must differ from infra_mesh.port: the
+    tunnel's hostPort is opened on the hub node (checked by the mesh precondition).
+  EOT
   type = object({
     hub_cidr           = string
     routeros_cidr      = string
@@ -251,11 +253,6 @@ variable "hub_ros" {
   validation {
     condition     = !var.routeros_enabled || var.hub_ros != null
     error_message = "hub_ros must be set when routeros_enabled is true."
-  }
-
-  validation {
-    condition     = var.hub_ros == null ? true : (var.hub_ros.listen_port != 51820 && var.hub_ros.listen_port != 51821)
-    error_message = "hub_ros listen_port must not be 51820 or 51821: these are the standard WireGuard ports, which k3s flannel wireguard-native uses on every node, and a tunnel hostPort on them would steal flannel's packets. Use any other port."
   }
 }
 
@@ -441,9 +438,9 @@ variable "routeros_lan_gateway" {
   }
 }
 
-# --- pod-reaper (hub and edges) ---
+# --- pod-reaper ---
 variable "pod_reaper_max_unready" {
-  description = "Override of the garuda chart's podReaper.maxUnready on every cluster, for example \"600s\": how long a crash-looping unready pod is tolerated before eviction. Pods without a sandbox or still pulling images are never reaped (issue #179). Null keeps the chart default (120s)."
+  description = "Override of the garuda chart's podReaper.maxUnready on the cluster, for example \"600s\": how long a crash-looping unready pod is tolerated before eviction. Pods without a sandbox or still pulling images are never reaped (issue #179). Null keeps the chart default (120s)."
   type        = string
   default     = null
 }
@@ -452,13 +449,13 @@ variable "pod_reaper_max_unready" {
 variable "host_lans" {
   description = <<-EOT
     RFC 1918 LANs that live on a node host (not in the cluster) and must be reachable through garuda, keyed by
-    node: "hub" or an edge key. The pod that owns the node's border interface (border-router on the hub,
-    wg-<edge> on an edge) gets a static route to the LAN via the border gateway (the node), redistributes it
+    node: "hub" or an edge key. The pod that owns the node's border interface (that node's border-router)
+    gets a static route to the LAN via the border gateway (the node), redistributes it
     into OSPF, and holds host_lan_alias on border. The node needs a return route for firezone_client_subnet via
-    that alias, see examples/local-stand. The client subnet must be private (RFC 1918): the wireguard pods only
+    that alias, see examples/local-stand. The client subnet must be private (RFC 1918): the border-routers only
     bypass the border default for private destinations. Empty (default) changes nothing.
-    One cluster (one_cluster): the owner pods share one cluster and namespace, so the
-    Tier 2 ConfigMap is per node (frr-host-lan-<node>) instead of one frr-host-lan.
+    The owner pods share one cluster and namespace, so the Tier 2 ConfigMap is per node
+    (frr-host-lan-<node>).
   EOT
   type        = map(string)
   default     = {}
@@ -543,7 +540,7 @@ variable "cert_manager_extra_args" {
 
 # --- Workload container images ---
 variable "wireguard_image" {
-  description = "Docker image for the WireGuard container workload. Leave empty (default) to let the chart pin its own image at :.Chart.Version; set to override (never :latest)."
+  description = "Docker image for the WireGuard container workload (wg-hub-ros). Leave empty (default) to let the chart pin its own image at :.Chart.Version; set to override (never :latest)."
   type        = string
   default     = ""
 }
@@ -584,8 +581,8 @@ dir when `daemon.materialize=true`).
 
 Leave empty during init / `tofu test` runs that do not need a live
 tunnel state; in that mode `locals.tf` decodes a synthetic empty
-structure so provider blocks evaluate inertly (see providers.tf
-inert branch).
+structure so the hub provider pair evaluates inertly (see providers.tf
+inert branch). One cluster: only the hub connection is read.
 
 Shape reference: https://github.com/garuda-tunnel/garuda-tunnel README,
 "Output reference" + spec

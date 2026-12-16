@@ -1,15 +1,12 @@
-# Aggregated workload modules output (debug). Edge modules are for_each maps,
-# so they auto-expand via values()/[for ...] — no manual per-edge edit needed.
+# Aggregated workload modules output (debug). The per-edge border-routers are a
+# for_each map, so they auto-expand via values() — no manual per-edge edit needed.
 output "workloads" {
   description = "Aggregated workload modules output for debugging."
   sensitive   = true
   value = concat(
-    values(module.garuda_k8s),
-    [for m in module.wireguard_kube_edge : m],
     [module.garuda_k8s_hub],
     module.wireguard_kube_hub_ros,
     [module.cert_manager, module.k8s_gateway_bootstrap, module.border_router],
-    values(module.wireguard_kube_hub),
     values(module.border_router_edge),
     [
       module.firezone_kube,
@@ -25,7 +22,7 @@ output "mtu_policy" {
 }
 
 output "egress_deployments" {
-  description = "Deployment that owns each ipt_server egress role (edge keys and \"border\"): wg-<edge> per-node, border-router-<edge> in one-cluster mode, border-router for the hub border. The local-stand e2e output publishes it for the pytest suite."
+  description = "Deployment that owns each ipt_server egress role (edge keys and \"border\"): border-router-<edge> per edge, border-router for the hub border. The local-stand e2e output publishes it for the pytest suite."
   value       = local.egress_deployments
 }
 

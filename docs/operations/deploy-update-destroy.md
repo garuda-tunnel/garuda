@@ -78,6 +78,31 @@ An address removed from state but still in the configuration is created again
 under the same name by the next apply, which fails because the name exists.
 Import it back instead.
 
+### YC edge addresses
+
+A Yandex Cloud edge (`edges[<key>].cloud = "yc"`) has one
+`yandex_vpc_address.edge[<key>]` named `garuda-<env_slug>-<key>-ext`, protected
+twice: `prevent_destroy` in tofu and `deletion_protection = true` on the YC side
+(the console and the `yc` CLI refuse to delete it too). It survives instance
+replacement; the module attaches it as one-to-one NAT.
+
+- Keep the IP when destroying the unit or removing an edge key:
+  `tofu state rm 'yandex_vpc_address.edge["<key>"]'` (all of them:
+  `tofu state rm 'yandex_vpc_address.edge'`). The address stays in YC; import
+  it to reuse it.
+- Release an IP: remove it from state as above (an attached address cannot be
+  deleted, so first destroy or detach the edge), then turn deletion protection
+  off and delete it in YC — in the console, or with the CLI:
+
+  ```bash
+  yc vpc address update --deletion-protection=false garuda-<env_slug>-<key>-ext
+  yc vpc address delete garuda-<env_slug>-<key>-ext
+  ```
+
+  Do not drop `deletion_protection = false` from `yc.tf` instead: the next
+  apply would re-create the address under the same name, which fails because
+  the name exists.
+
 Destroy in reverse unit order:
 
 ```bash

@@ -1,5 +1,5 @@
 # Validates the stand opt-out flags (routeros/firezone oidc), route groups and
-# that cloud defaults keep today's resource addresses and values.
+# that the cloud defaults keep today's resource addresses and values.
 
 mock_provider "routeros" {}
 mock_provider "wireguard" {}
@@ -7,14 +7,6 @@ mock_provider "tls" {}
 mock_provider "dns" {}
 mock_provider "helm" {}
 mock_provider "kubernetes" {}
-mock_provider "helm" {
-  alias    = "edge"
-  for_each = var.edges
-}
-mock_provider "kubernetes" {
-  alias    = "edge"
-  for_each = var.edges
-}
 mock_provider "helm" { alias = "hub" }
 mock_provider "kubernetes" { alias = "hub" }
 
@@ -27,24 +19,7 @@ variables {
     instance_token = "mock-hub",
   }
 
-  connection_data_edges = {
-    pt = {
-      host           = "192.0.2.2", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-pt",
-    }
-    de = {
-      host           = "192.0.2.3", user = "operator", connection = "ssh", network_os = "linux",
-      password       = null, ssh_private_key_file = null, ssh_private_key = null,
-      instance_token = "mock-de",
-    }
-  }
-
   cloudflare_hub = { zone_id = "fixture-zone", record_name = "hub.example.net" }
-  cloudflare_edges = {
-    pt = { zone_id = "fixture-zone", record_name = "pt.example.net" }
-    de = { zone_id = "fixture-zone", record_name = "de.example.net" }
-  }
 
   routeros = {
     hostname = "routeros-example", management_host = "203.0.113.1",
@@ -60,30 +35,24 @@ variables {
   hub_fqdn_prefix = "hub"
   base_domain     = "example.net"
 
+  # The edge key is the node's k3s name; the only field is the router-id of the
+  # node's border-router (the egress next-hop of that role).
   edges = {
-    pt = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "us-central1"
-      zone                = "us-central1-a"
-      fqdn_prefix         = "pt"
-      hub_cidr            = "192.0.2.129/28"
-      peer_cidr           = "192.0.2.130/28"
-      listen_port         = 55820
-      ospf_router_id_hub  = "198.51.100.20"
-      ospf_router_id_peer = "198.51.100.23"
-    }
-    de = {
-      machine_type        = "e2-small"
-      boot_disk_gb        = 20
-      region              = "europe-west3"
-      zone                = "europe-west3-a"
-      fqdn_prefix         = "de"
-      hub_cidr            = "192.0.2.145/28"
-      peer_cidr           = "192.0.2.146/28"
-      listen_port         = 55821
-      ospf_router_id_hub  = "198.51.100.30"
-      ospf_router_id_peer = "198.51.100.33"
+    pt = { ospf_router_id_peer = "198.51.100.23" }
+    de = { ospf_router_id_peer = "198.51.100.33" }
+  }
+
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  infra_mesh = {
+    interface = "mesh0"
+    mtu       = 1380
+    port      = 11010
+    subnet    = "10.200.0.0/24"
+    hub_ip    = "10.200.0.10"
+    nodes = {
+      hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+      pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+      de  = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
     }
   }
 
@@ -115,10 +84,11 @@ variables {
 run "defaults_unchanged" {
   command = plan
 
-  # Today's default group-0 egress order: edges (lexicographic) then border.
+  # Today's default group-0 egress order: edges (lexicographic) then border,
+  # each edge at its border-router router-id.
   assert {
-    condition     = output.ipt_routes_primary_gws == ["192.0.2.146", "192.0.2.130", "198.51.100.50"]
-    error_message = "default primary gws must be de, pt peers then the border router-id"
+    condition     = output.ipt_routes_primary_gws == ["198.51.100.33", "198.51.100.23", "198.51.100.50"]
+    error_message = "default primary gws must be the de, pt border-router router-ids then the hub border router-id"
   }
 
   assert {
@@ -194,83 +164,25 @@ run "routeros_inputs_required_when_enabled" {
   expect_failures = [var.routeros]
 }
 
-run "flannel_wg_ports_rejected" {
-  # 51820/51821 are flannel wireguard-native's UDP ports on every k3s node; a
-  # tunnel hostPort there DNAT-steals flannel's packets, so both must be rejected.
-  command = plan
-
-  variables {
-    edges = {
-      out1 = {
-        machine_type       = "e2-small", boot_disk_gb = 20, region = "r", zone = "z", fqdn_prefix = "out1",
-        hub_cidr           = "192.0.2.129/28", peer_cidr = "192.0.2.130/28", listen_port = 51820,
-        ospf_router_id_hub = "198.51.100.20", ospf_router_id_peer = "198.51.100.23"
-      }
-    }
-    hub_ros = {
-      hub_cidr           = "192.0.2.161/28"
-      routeros_cidr      = "192.0.2.162/28"
-      listen_port        = 51821
-      ospf_router_id_hub = "198.51.100.21"
-    }
-  }
-
-  expect_failures = [var.edges, var.hub_ros]
-}
-
-run "flannel_wg_ports_rejected_swapped" {
-  # Complementary case: edges on 51821, hub_ros on 51820 — both ports must be
-  # rejected on both variables, covering all four variable/port combinations.
-  command = plan
-
-  variables {
-    edges = {
-      out1 = {
-        machine_type       = "e2-small", boot_disk_gb = 20, region = "r", zone = "z", fqdn_prefix = "out1",
-        hub_cidr           = "192.0.2.129/28", peer_cidr = "192.0.2.130/28", listen_port = 51821,
-        ospf_router_id_hub = "198.51.100.20", ospf_router_id_peer = "198.51.100.23"
-      }
-    }
-    hub_ros = {
-      hub_cidr           = "192.0.2.161/28"
-      routeros_cidr      = "192.0.2.162/28"
-      listen_port        = 51820
-      ospf_router_id_hub = "198.51.100.21"
-    }
-  }
-
-  expect_failures = [var.edges, var.hub_ros]
-}
-
 run "route_groups_twin" {
   command = plan
 
   variables {
     edges = {
-      out1 = {
-        machine_type       = "e2-small", boot_disk_gb = 20, region = "r", zone = "z", fqdn_prefix = "out1",
-        hub_cidr           = "192.0.2.129/28", peer_cidr = "192.0.2.130/28", listen_port = 55820,
-        ospf_router_id_hub = "198.51.100.20", ospf_router_id_peer = "198.51.100.23"
-      }
-      out2 = {
-        machine_type       = "e2-small", boot_disk_gb = 20, region = "r", zone = "z", fqdn_prefix = "out2",
-        hub_cidr           = "192.0.2.145/28", peer_cidr = "192.0.2.146/28", listen_port = 55821,
-        ospf_router_id_hub = "198.51.100.30", ospf_router_id_peer = "198.51.100.33"
-      }
+      out1 = { ospf_router_id_peer = "198.51.100.23" }
+      out2 = { ospf_router_id_peer = "198.51.100.33" }
     }
-    connection_data_edges = {
-      out1 = {
-        host     = "192.0.2.2", user = "operator", connection = "ssh", network_os = "linux",
-        password = null, ssh_private_key_file = null, ssh_private_key = null, instance_token = "m1",
+    infra_mesh = {
+      interface = "mesh0"
+      mtu       = 1380
+      port      = 11010
+      subnet    = "10.200.0.0/24"
+      hub_ip    = "10.200.0.10"
+      nodes = {
+        hub  = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+        out1 = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+        out2 = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
       }
-      out2 = {
-        host     = "192.0.2.3", user = "operator", connection = "ssh", network_os = "linux",
-        password = null, ssh_private_key_file = null, ssh_private_key = null, instance_token = "m2",
-      }
-    }
-    cloudflare_edges = {
-      out1 = { zone_id = "z", record_name = "out1.example.net" }
-      out2 = { zone_id = "z", record_name = "out2.example.net" }
     }
     ipt_route_groups = [
       { egress = ["out1", "out2", "border"], rules = ["203.0.113.138/32"] },
@@ -284,18 +196,39 @@ run "route_groups_twin" {
   }
 
   assert {
-    condition     = [for m in local.ipt_routes[0].route : m.gw] == ["192.0.2.130", "192.0.2.146", "198.51.100.50"]
-    error_message = "group 0 gws must follow out1, out2, border order"
+    condition     = [for m in local.ipt_routes[0].route : m.gw] == ["198.51.100.23", "198.51.100.33", "198.51.100.50"]
+    error_message = "group 0 gws must follow out1, out2, border order (each edge at its border-router router-id)"
   }
 
   assert {
-    condition     = [for m in local.ipt_routes[1].route : m.gw] == ["192.0.2.146", "192.0.2.130", "198.51.100.50"]
+    condition     = [for m in local.ipt_routes[1].route : m.gw] == ["198.51.100.33", "198.51.100.23", "198.51.100.50"]
     error_message = "group 1 gws must follow out2, out1, border order"
   }
 
   assert {
     condition     = jsonencode(local.ipt_routes[1].rules) == jsonencode(["203.0.113.139/32"])
     error_message = "group rules must be passed through"
+  }
+}
+
+# Validates: a site that keeps the built-in routing (ipt_route_groups null) may
+#   give no extra germany nets: the plan succeeds on the default route groups.
+# Code: locals.tf::default_route_groups, locals.tf::ipt_route_groups_effective
+# Assertion: the plan succeeds and the effective groups are the defaults (every
+#   edge then border, catch-all rules only; the RU group on border).
+# Method: Plan with ipt_route_groups = null and ipt_routes_germany_nets = []; a
+#   failing plan is itself the failure (the run has no expect_failures).
+run "route_groups_default_with_empty_germany_nets" {
+  command = plan
+
+  variables {
+    ipt_route_groups        = null
+    ipt_routes_germany_nets = []
+  }
+
+  assert {
+    condition     = jsonencode(output.ipt_route_groups_egress) == jsonencode([{ egress = ["de", "pt", "border"], rules = [".*", "0.0.0.0/0"] }, { egress = ["border"], rules = ["RU", ".*\\.ru"] }])
+    error_message = "with ipt_route_groups null the effective route groups must be the defaults, whatever ipt_routes_germany_nets holds"
   }
 }
 
@@ -337,31 +270,35 @@ run "pod_reaper_max_unready_accepts_duration" {
   }
 
   assert {
-    condition     = module.garuda_k8s_hub.namespace == "garuda" && module.garuda_k8s["pt"].namespace == "garuda"
-    error_message = "a pod reaper override must plan the hub and edge garuda modules unchanged"
+    condition     = module.garuda_k8s_hub.namespace == "garuda"
+    error_message = "a pod reaper override must plan the garuda module unchanged"
   }
 }
 
 run "host_lans_default_empty" {
   command = plan
 
-  # Empty host_lans must add no intent annotation and no ConfigMap anywhere.
+  # Empty host_lans must add no redistribute annotation and no host-LAN
+  # ConfigMap anywhere. Backbone speakers still mount their own timer-only
+  # ConfigMap (frr-backbone-<guest>): all of them share the one cluster.
   assert {
     condition = alltrue([
-      for k in ["pt", "de"] : !contains(keys(module.garuda_guest_wireguard_kube_edge[k].annotations), "net.garuda-tunnel/redistribute")
-      && !contains(keys(module.garuda_guest_wireguard_kube_edge[k].annotations), "net.garuda-tunnel/frr-extra-configmap")
-      && length(module.garuda_guest_wireguard_kube_edge[k].configmaps) == 0
+      for k in ["pt", "de"] : !contains(keys(module.garuda_guest_border_router_edge[k].annotations), "net.garuda-tunnel/redistribute")
+      && module.garuda_guest_border_router_edge[k].annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-backbone-border-router-${k}"
+      && length(module.garuda_guest_border_router_edge[k].configmaps) == 1
+      && contains(keys(module.garuda_guest_border_router_edge[k].configmaps), "frr-backbone-border-router-${k}")
     ])
-    error_message = "default edge guests must carry no host LAN intent"
+    error_message = "default edge border-routers must carry no host LAN intent, only their timer ConfigMap"
   }
 
   assert {
     condition = (
       !contains(keys(module.garuda_guest_border_router.annotations), "net.garuda-tunnel/redistribute")
-      && !contains(keys(module.garuda_guest_border_router.annotations), "net.garuda-tunnel/frr-extra-configmap")
-      && length(module.garuda_guest_border_router.configmaps) == 0
+      && module.garuda_guest_border_router.annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-backbone-border-router"
+      && length(module.garuda_guest_border_router.configmaps) == 1
+      && contains(keys(module.garuda_guest_border_router.configmaps), "frr-backbone-border-router")
     )
-    error_message = "default border-router guest must carry no host LAN intent"
+    error_message = "default hub border-router guest must carry no host LAN intent, only its timer ConfigMap"
   }
 }
 
@@ -376,22 +313,23 @@ run "host_lans_render" {
   assert {
     condition = (
       module.garuda_guest_border_router.annotations["net.garuda-tunnel/redistribute"] == "static"
-      && module.garuda_guest_border_router.annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-host-lan"
-      && module.garuda_guest_wireguard_kube_edge["pt"].annotations["net.garuda-tunnel/redistribute"] == "static"
+      && module.garuda_guest_border_router.annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-host-lan-hub"
+      && module.garuda_guest_border_router_edge["pt"].annotations["net.garuda-tunnel/redistribute"] == "static"
+      && module.garuda_guest_border_router_edge["pt"].annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-host-lan-pt"
     )
-    error_message = "hub and pt owner pods must redistribute static and mount the host LAN snippet"
+    error_message = "hub and pt owner pods must redistribute static and mount their per-node host LAN snippet"
   }
 
   assert {
-    condition     = !contains(keys(module.garuda_guest_wireguard_kube_edge["de"].annotations), "net.garuda-tunnel/frr-extra-configmap")
-    error_message = "an edge without a host LAN must stay untouched"
+    condition     = module.garuda_guest_border_router_edge["de"].annotations["net.garuda-tunnel/frr-extra-configmap"] == "frr-backbone-border-router-de"
+    error_message = "an edge without a host LAN must keep its timer-only ConfigMap"
   }
 
   assert {
     condition = (
-      strcontains(module.garuda_guest_border_router.configmaps["frr-host-lan"]["host-lan.conf"], "ip route 10.210.0.0/24 192.0.2.65\n")
-      && strcontains(module.garuda_guest_wireguard_kube_edge["pt"].configmaps["frr-host-lan"]["host-lan.conf"], "ip route 10.211.0.0/24 192.0.2.65\n")
-      && strcontains(module.garuda_guest_border_router.configmaps["frr-host-lan"]["host-lan.conf"], "ip address 169.254.1.1/32\n")
+      strcontains(module.garuda_guest_border_router.configmaps["frr-host-lan-hub"]["host-lan.conf"], "ip route 10.210.0.0/24 192.0.2.65\n")
+      && strcontains(module.garuda_guest_border_router_edge["pt"].configmaps["frr-host-lan-pt"]["host-lan.conf"], "ip route 10.211.0.0/24 192.0.2.65\n")
+      && strcontains(module.garuda_guest_border_router.configmaps["frr-host-lan-hub"]["host-lan.conf"], "ip address 169.254.1.1/32\n")
     )
     error_message = "snippet must hold the static route via the border gateway and the border alias"
   }

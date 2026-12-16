@@ -25,15 +25,16 @@ sidecars, and RouterOS.
 
 ## Node roles
 
-**Hub.** A Linux host running k3s. Workloads on the hub include Firezone (user
-access portal), `ipt_server` (policy routing and DNS intercept), WireGuard tunnel
-endpoints (one per egress edge and one for the RouterOS device), cert-manager,
-and the border router.
+**Hub.** A Linux host running k3s as the cluster's server. Workloads on the
+hub include Firezone (user access portal), `ipt_server` (policy routing and
+DNS intercept), the WireGuard tunnel endpoint for the RouterOS device,
+cert-manager, and the hub border router. Hub workloads are pinned to the hub
+node (`garuda_guest.node`).
 
-**Egress edge.** A Linux host with a public IP in a target geography running
-k3s. It accepts a WireGuard tunnel from the hub and lets the mesh exit through
-its uplink. Each edge runs a `garuda_k8s` namespace bootstrap and a
-`wireguard/kube` deployment.
+**Egress edge.** A Linux host with a public IP in a target geography, joined
+to the hub's cluster as a k3s agent over the host mesh. It lets the mesh exit
+through its uplink: a `border_router` of its own runs on the cluster, pinned
+to the edge's node. There is no WireGuard tunnel between the hub and an edge.
 
 **RouterOS device.** A MikroTik router that joins the mesh as a client: it
 terminates a WireGuard tunnel managed by `wireguard/routeros` and speaks OSPF via

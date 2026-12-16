@@ -22,14 +22,21 @@ and takes `oci_prefix` without a default, so the root always forwards it.
 
 ## Units
 
-Deploy in order:
+The site is **one k3s cluster**: the Proxmox VE hub is the k3s server, the cloud
+edges (GCP or Yandex Cloud) are agents joined over an EasyTier host mesh, and
+Kube-OVN runs the pod network on top of it. Two clusters are two terraform
+roots. Deploy in order:
 
-1. **`infra/`** — Provisions compute, DNS, and RouterOS bootstrap resources.
-   Exports: `connection_data_hub`, `connection_data_edges`, `cloudflare_hub`,
-   `cloudflare_edges`, `routeros`.
+1. **`infra/`** — Provisions compute, the host mesh, k3s, DNS, and RouterOS
+   bootstrap resources. Exports: `connection_data_hub`,
+   `connection_data_edges`, `connection_data_client`, `cloudflare_hub`,
+   `cloudflare_edges`, `mesh`, `routeros`. See [`infra/README.md`](infra/README.md).
 
-2. **`garuda/`** — Consumes `infra/` outputs and deploys hub workloads, edge
-   WireGuard tunnels, RouterOS tunnel, Firezone, and `ipt_server`.
+2. **`garuda/`** — Consumes `infra/` outputs and deploys the workloads onto
+   the cluster: backbone network, the Firezone database, Firezone, `ipt_server`,
+   the hub border-router, one border-router per edge node (pinned to that
+   node), and the hub↔RouterOS WireGuard tunnel when enabled. Requires
+   `one_cluster` + `infra_mesh`. See [`garuda/README.md`](garuda/README.md).
 
 ## Quick start
 
@@ -72,11 +79,13 @@ Additions are opt-in and default to the previous behaviour: `routeros_enabled`,
 Callers of `examples/mini-site/infra` pinned at `v0.20.x` must act on these
 changes before moving the `?ref=` to `v0.21.0`. This is a migration, not a bump:
 
-- **The Yandex Cloud hub is removed.** `yc.tf`, the `yandex` provider and the
-  inputs `yc`, `yc_service_account_key_json`, `hub` and `hub_ingress_port_ranges`
-  are gone; an unknown input is an error. **Callers whose hub runs on Yandex
-  Cloud must stay on `v0.20.x`** until a YC hub returns. The hub and a test
-  client are now Proxmox VE VMs (`bpg/proxmox`).
+- **The Yandex Cloud hub is removed.** The hub-specific inputs `hub` and
+  `hub_ingress_port_ranges` are gone; an unknown input is an error. **Callers
+  whose hub runs on Yandex Cloud must stay on `v0.20.x`** until a YC hub
+  returns. The hub and a test client are now Proxmox VE VMs (`bpg/proxmox`).
+  The `yandex` provider and the inputs `yc` and `yc_service_account_key_json`
+  exist again for **YC edges** (`edges[*].cloud = "yc"`, both optional for a
+  GCP-only site; see [`infra/README.md`](infra/README.md) → "Edge clouds").
 - **New required inputs:** `proxmox` (endpoint, node, pool, datastore, bridge,
   image, gateway, DNS, `hub` and `client` sizing), `ssh_public_key_file`,
   `ssh_private_key_file`, `known_hosts_file` (absolute), `k3s_version` and
@@ -121,6 +130,46 @@ data migration, not just a ref bump:
   operator duty: see
   [`garuda/README.md`](garuda/README.md) → "Operator prerequisites".
 
+## Upgrading to 2.0.0
+
+The site becomes **one k3s cluster** over an EasyTier host mesh: the Proxmox
+hub is the k3s server, every edge is a k3s agent with a bare border-router, and
+the only WireGuard tunnels left are `hub_ros` (hub ↔ RouterOS) and the Firezone
+client. The per-node sites, their hub ↔ edge WireGuard tunnels and the per-node
+provider aliases are gone. **Moving an existing per-node site is a cluster
+rebuild, not an apply**: a k3s node cannot be switched from flannel to Kube-OVN
+in place, so build a new site and move the data (Firezone: the
+[CNPG migration runbook](https://github.com/garuda-tunnel/firezone/blob/main/docs/operations/operator-runbook-cnpg-migration.md)).
+
+`examples/mini-site/infra`:
+
+- **New required input `host_mesh`** (`hub_mesh_address`, `subnet`,
+  `network_secret_file`; `interface`, `mtu`, `port` have defaults): the mesh
+  every node joins before k3s.
+- **`edges[*].mesh_address` is required** (an IPv4 inside `host_mesh.subnet`,
+  unique, not the hub's). A YC edge (`edges[*].cloud = "yc"`, new) additionally
+  needs `yc` (`folder_id`) and `yc_service_account_key_json`; see
+  [`infra/README.md`](infra/README.md) → "Edge clouds".
+- **The WireGuard fields are removed from `edges`**: `hub_cidr`, `peer_cidr`,
+  `listen_port`, `ospf_router_id_hub`. An unknown attribute is an error; drop
+  them. Edge keys must be DNS-1123 labels of at most 39 characters (they are
+  the k3s node names).
+
+`examples/mini-site/garuda`:
+
+- **`one_cluster` is required** (it was optional: null kept the per-node
+  clusters) **and so is the new `infra_mesh`** (the infra output `mesh`,
+  as-is). A precondition fails the plan when they disagree;
+  see [`garuda/README.md`](garuda/README.md).
+- **Inputs `connection_data_edges` and `cloudflare_edges` are removed**: the
+  unit reaches the cluster through the hub only. `connection_data_hub` and
+  `cloudflare_hub` are unchanged. The WireGuard fields are removed from
+  `edges` entries too (`hub_cidr`, `peer_cidr`, `listen_port`,
+  `ospf_router_id_hub`): an entry carries only `ospf_router_id_peer`, the
+  router-id of the edge's border-router.
+- `hub_ros.listen_port` must differ from `infra_mesh.port` (the mesh port on
+  the hub node).
+
 ## Upgrading: caller-owned GCP addresses
 
 This upgrade requires OpenTofu 1.10.0 or newer.
@@ -149,19 +198,25 @@ To keep, release or remove these addresses later, see
 
 ## Site MTU/MSS policy (`mtu_policy`)
 
-`local.mtu_policy` in `garuda/main.tf` (`{ site_mtu = 1330 }`) is the one site-level MTU/MSS
-setting. Every component module takes the same `mtu_policy` object (`site_mtu`, `effective_mtu`,
-`fixed_mss`, `mss_clamp_enabled`, same validation) and derives its own values; mini-site passes
-`mtu_policy = local.mtu_policy` to each of them. Two forms: `site_mtu` alone
-(`effective_mtu = site_mtu`, `fixed_mss = site_mtu - 40`), or an explicit `effective_mtu` + `fixed_mss`.
+`local.mtu_policy` in `garuda/main.tf` is `{ site_mtu = one_cluster.pod_mtu }`
+(the example: `1280`, at most `infra_mesh.mtu - 100` for the mesh's
+encapsulation headroom). It is the one site-level MTU/MSS setting. Every
+component module takes the same `mtu_policy` object (`site_mtu`, `effective_mtu`,
+`fixed_mss`, `mss_clamp_enabled`, same validation) and derives its own values;
+mini-site passes `mtu_policy = local.mtu_policy` to each of them. Two forms:
+`site_mtu` alone (`effective_mtu = site_mtu`, `fixed_mss = site_mtu - 40`), or
+an explicit `effective_mtu` + `fixed_mss`.
 
 | Hop | What the policy sets |
 |---|---|
-| wireguard kube pods (edge, hub, hub-ros) | tunnel interface MTU `effective_mtu`; inbound TCP MSS clamp `fixed_mss` (the route-PMTU clamp on the outbound side is always on) |
+| `wg-hub-ros` pod (RouterOS tunnel) | tunnel interface MTU `effective_mtu`; inbound TCP MSS clamp `fixed_mss` (the route-PMTU clamp on the outbound side is always on) |
 | RouterOS tunnel `wg-hub-ros` | interface MTU `effective_mtu`; MSS by `clamp-to-pmtu` (`fixed_mss` is not applied) |
-| ipt-server, border-router | TCP MSS clamp `fixed_mss` |
+| ipt-server, border-router (hub and per edge) | TCP MSS clamp `fixed_mss` |
 | Firezone | MSS clamp `min(fixed_mss, firezone_client_mtu - 40)`; the client's `wg-firezone` MTU is set by Firezone, not by garuda (`firezone_client_mtu`, default 1280) |
 | `border` NAD (since #216) | bridge and pod veth MTU `effective_mtu`, through the `garuda_k8s` module's `mtu_policy` |
+
+The hub↔edge paths carry no WireGuard tunnel any more (the host mesh is the
+underlay), so there is no edge tunnel hop to size.
 
 `mss_clamp_enabled = false` switches the fixed-MSS clamps off (rollback and per-layer details:
 [MTU/MSS runbook](../../docs/operations/operator-runbook-mtu-mss-clamping.md)).
@@ -183,7 +238,8 @@ change). The host's `border` bridge MTU then follows its smallest port by itself
    equivalent) and replace every placeholder value.
 2. Replace `example.net` with your actual base domain.
 3. Replace RFC 5737 CIDRs (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`)
-   with your actual WireGuard address ranges.
+   with your actual mesh (`host_mesh.subnet`, `edges[*].mesh_address`) and
+   backbone/border address ranges.
 4. Add real cloud provider credentials and SSH keys.
 
 Do not commit real secrets to version control.

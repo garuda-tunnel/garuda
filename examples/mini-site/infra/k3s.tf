@@ -1,14 +1,28 @@
-# k3s on the hub and both GCP edges via infra.k3s (controller-side
-# Ansible over SSH; replaces the old k3s_cloud_init user-data). Each node is
-# a single-member cluster (node_type = "initial"). The Proxmox client is not
-# a cluster node and is not bootstrapped.
+# Hosts of the one k3s cluster: the Proxmox hub and the cloud edges (GCP or
+# Yandex Cloud), prepared by infra.k3s.host over SSH (controller-side Ansible).
+# The mesh (mesh.tf) and k3s itself follow in their own modules. The Proxmox
+# client is not a cluster node and is not bootstrapped.
 
 locals {
   # renovate: datasource=gitlab-tags depName=garuda/k3s-bootstrap
-  k3s_collection = { source = "git+${var.sources_prefix}/k3s-bootstrap.git", ref = "v1.0.0" }
+  k3s_collection = { source = "git+${var.sources_prefix}/k3s-bootstrap.git", ref = "v1.0.1" }
 
-  # Every host the controller SSHes to: the bootstrapped nodes plus the
-  # (not bootstrapped) idle test client, so its host key is verified too.
+  # Edges by cloud: each cloud's resources and module take only its own.
+  gcp_edges = { for k, e in var.edges : k => e if e.cloud == "gcp" }
+  yc_edges  = { for k, e in var.edges : k => e if e.cloud == "yc" }
+
+  # Every edge module by slug, whatever its cloud.
+  edge_modules = merge(
+    { for k, m in module.gcp_edges : k => m },
+    { for k, m in module.yc_edges : k => m },
+  )
+
+  # Public IPv4 of every edge: reached by SSH (keyscan), published in DNS and
+  # peered on the mesh.
+  edge_public_ipv4 = { for k, m in local.edge_modules : k => m.public_ipv4 }
+
+  # Every host the controller SSHes to: the cluster nodes plus the (not
+  # bootstrapped) idle test client, so its host key is verified too.
   keyscan_targets = merge(
     {
       hub = {
@@ -21,15 +35,17 @@ locals {
       }
     },
     {
-      for k, m in module.gcp_edges : k => {
-        host            = m.public_ipv4
-        host_generation = m.instance_id
+      for k, ip in local.edge_public_ipv4 : k => {
+        host            = ip
+        host_generation = local.edge_modules[k].instance_id
       }
     },
   )
 
+  # The cluster nodes: the hub is the k3s server (initial), every edge an agent.
   k3s_nodes = {
     for k, v in local.keyscan_targets : k => merge(v, {
+      node_type = k == "hub" ? "initial" : "agent"
       # The Proxmox cloud image ships no guest agent; bootstrap installs it.
       extra_packages = k == "hub" ? ["qemu-guest-agent"] : []
     }) if k != "client"
@@ -40,6 +56,29 @@ locals {
       user                 = "garuda"
       ssh_private_key_file = abspath(pathexpand(var.ssh_private_key_file))
     }
+  }
+
+  # Host-step vars shared by every node; node_type and extra_packages are
+  # merged per node.
+  k3s_host_common = {
+    bootstrap_user  = "ubuntu"
+    authorized_keys = [local.stand_public_key]
+    firewall_mode   = "managed"
+    # 100.64.0.0/16 is the Kube-OVN join CIDR: node-to-pod traffic arrives from
+    # the ovn0 interface of that range, so the managed firewall must trust it.
+    cluster_cidrs = concat(var.cluster_cidrs, ["100.64.0.0/16"])
+    # The mesh carries the agents' API traffic to the hub; in the collection's
+    # firewall node trust implies API/etcd trust.
+    node_trusted_cidrs = [var.host_mesh.subnet]
+    api_trusted_cidrs  = var.api_trusted_cidrs
+    # The mesh interface forwards cluster traffic between the nodes.
+    sysctls = { "net.ipv4.ip_forward" = "1" }
+  }
+  k3s_host_vars = {
+    for name, node in local.k3s_nodes : name => merge(local.k3s_host_common, {
+      node_type      = node.node_type
+      extra_packages = node.extra_packages
+    })
   }
 }
 
@@ -116,40 +155,6 @@ module "k3s_host" {
   hosts      = { (each.key) = local.k3s_hosts[each.key] }
   limit      = [each.key]
   generation = each.value.host_generation
-  vars = {
-    node_type         = "initial"
-    bootstrap_user    = "ubuntu"
-    authorized_keys   = [local.stand_public_key]
-    firewall_mode     = "managed"
-    cluster_cidrs     = var.cluster_cidrs
-    api_trusted_cidrs = var.api_trusted_cidrs
-    extra_packages    = each.value.extra_packages
-  }
-}
-
-module "k3s" {
-  for_each = local.k3s_nodes
-  # renovate: datasource=gitlab-tags depName=garuda/ansible-role
-  source     = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
-  depends_on = [module.k3s_host]
-
-  collection = local.k3s_collection
-  playbook   = "infra.k3s.k3s"
-  hosts      = { (each.key) = local.k3s_hosts[each.key] }
-  limit      = [each.key]
-  generation = each.value.host_generation
-  vars = {
-    node_type   = "initial"
-    k3s_version = var.k3s_version
-    # The WireGuard/FRR pods set these pod-scope sysctls; kubelet flags them
-    # unsafe unless allow-listed at install time (the same set the retired
-    # k3s_cloud_init module seeded). infra.k3s adds tls-san 127.0.0.1.
-    # flannel-backend states the collection default explicitly: each node is a
-    # single-member cluster, so switching a node installed by k3s-bootstrap
-    # v0.3.x (vxlan) is safe, and v0.4.0 refuses that switch unless asked for.
-    k3s_config = {
-      "kubelet-arg"     = ["allowed-unsafe-sysctls=net.ipv4.ip_forward,net.ipv4.conf.all.src_valid_mark,net.ipv4.conf.all.rp_filter"]
-      "flannel-backend" = "wireguard-native"
-    }
-  }
+  # The host step's preflight and firewall roles take the node type too.
+  vars = local.k3s_host_vars[each.key]
 }

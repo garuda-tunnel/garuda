@@ -16,6 +16,20 @@ provider "cloudflare" {
   api_token = var.cloudflare_api_token
 }
 
+# With only GCP edges every yandex_* resource is filtered away, but OpenTofu
+# still configures the provider. A placeholder folder plus token="unused"
+# constructs the client without dialing or reading YC inputs, so a GCP-only
+# plan needs no YC credentials (same pattern as routeros when disabled). The
+# provider insists on one of token / service_account_key_file: null fails
+# ("one of 'token' or 'service_account_key_file' should be specified") and a
+# placeholder key file is parsed at configure ("key validation failed: key id
+# is missing") — a dummy token is the only placeholder it accepts untouched.
+provider "yandex" {
+  folder_id                = var.yc == null ? "00000000000000000000000000000000" : var.yc.folder_id
+  token                    = var.yc == null ? "unused" : null
+  service_account_key_file = var.yc == null ? null : var.yc_service_account_key_json
+}
+
 # When routeros_enabled=false every routeros_* resource is count-gated, but
 # OpenTofu still configures the provider. A REST placeholder plus an explicit
 # version constructs the client without dialing or reading RouterOS inputs.

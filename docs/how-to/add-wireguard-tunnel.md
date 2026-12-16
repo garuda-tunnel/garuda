@@ -1,132 +1,43 @@
 # How to Add a WireGuard Tunnel
 
-Garuda supports two tunnel types:
+> **Mini-site is one cluster.** The hub and every egress edge are nodes of the
+> same k3s cluster, joined over the host mesh (EasyTier), so there is **no
+> WireGuard tunnel between the hub and an edge**. An edge is added as a k3s
+> agent with a bare `border_router` pinned to its node — see
+> [How to add a Linux egress](add-linux-egress.md) and the
+> [reference topology](../getting-started/reference-topology.md). In mini-site
+> the only WireGuard tunnel is hub ↔ RouterOS (`hub_ros`), described below;
+> user tunnels terminate on Firezone.
 
-1. **k3s-to-k3s** — both endpoints run as `wireguard/kube` deployments on k3s clusters.
-2. **k3s-to-RouterOS** — the hub-side endpoint runs as `wireguard/kube`; the RouterOS side
-   is configured by `wireguard/routeros`.
+The `wireguard` component (from `garuda-tunnel/wireguard`) still supports two
+tunnel types for deployments outside mini-site:
+
+1. **k3s-to-k3s** — both endpoints run as `wireguard/kube` deployments on two
+   separate k3s clusters. mini-site no longer uses this pattern.
+2. **k3s-to-RouterOS** — the hub-side endpoint runs as `wireguard/kube`; the
+   RouterOS side is configured by `wireguard/routeros`.
 
 > **Historical note.** Prior to the k3s migration, WireGuard was deployed as a Docker container
 > on bare Linux hosts via a compose-era module that has since been removed. The current pattern
 > is `wireguard/kube` (from `garuda-tunnel/wireguard`) for all Linux-side WireGuard endpoints.
 
-> **Port rule.** k3s flannel (`wireguard-native` backend) listens on UDP 51820 (IPv4)
-> and 51821 (IPv6) on every node — these are the standard WireGuard ports — and a
-> tunnel port is exposed as a pod `hostPort` (a PREROUTING DNAT), so a tunnel
-> `listen_port` of 51820/51821 would steal flannel's packets and silently break
-> cross-node pod networking. Never use 51820/51821; any other port is fine
+> **Port rule.** A tunnel port is exposed as a pod `hostPort` (a PREROUTING DNAT),
+> so it must not collide with any other listener on the node. k3s flannel
+> (`wireguard-native` backend) listens on UDP 51820 (IPv4) and 51821 (IPv6) on
+> every node — never use 51820/51821 for a tunnel; any other port is fine
 > (Firezone client WireGuard on 51620 is unaffected). Each tunnel also needs its
 > own unique hub UDP port (every hub-side endpoint binds a `hostPort` on the shared
-> hub node). Mini-site currently uses 55820 (`pt`), 55821 (`de`) and 51822
-> (`hub_ros`); for a new tunnel pick any free hub port that is not 51820/51821.
+> hub node). Mini-site currently uses 51822 for `hub_ros`; for a new tunnel pick
+> any free hub port that is not 51820/51821.
 
-## k3s-to-k3s tunnel (hub ↔ edge)
+## k3s-to-k3s tunnel
 
-Four modules work together:
-
-| Module               | Role                                                              |
-|----------------------|-------------------------------------------------------------------|
-| `wireguard/tunnel`   | Generates keys and exports per-peer config objects               |
-| `wireguard/kube`     | Deploys the WireGuard endpoint on the edge k3s cluster           |
-| `wireguard/kube`     | (second call) Deploys the hub-side endpoint on the hub k3s cluster |
-| `garuda_k8s`         | Must exist for both clusters before wireguard/kube is instantiated |
-
-This is the pattern used in `examples/mini-site/garuda/main.tf` for the
-`wireguard_kube_pt` / `wireguard_kube_de` (edge) and `wireguard_kube_hub` (hub) modules.
-
-### Step 1: Define the tunnel (key generation)
-
-```hcl
-module "wireguard_tunnel_eur" {
-  source   = "git::https://github.com/garuda-tunnel/wireguard.git//tunnel?ref=v0.2.0"
-  name     = "eur"
-  env_slug = var.env_slug
-  subnet   = "192.0.2.16/28"
-  peers = {
-    core = {
-      address       = "192.0.2.17"
-      listen_port   = 55822
-      endpoint_host = var.cloudflare_hub.record_name
-    }
-    edge = {
-      address       = "192.0.2.18"
-      listen_port   = 55822
-      endpoint_host = var.cloudflare_edges["eur"].record_name
-    }
-  }
-}
-```
-
-`wireguard/tunnel` emits two name fields per peer:
-
-- `tunnel_name = "${env_slug}-eur"` — env-prefixed. Used by `wireguard/routeros`.
-- `kernel_ifname = "eur"` — raw (max 15 chars). Used by `wireguard/kube` as the
-  Linux kernel interface name inside the pod.
-
-### Step 2: Deploy the edge-side WireGuard pod
-
-```hcl
-module "wireguard_kube_eur" {
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v0.2.0"
-
-  providers = {
-    helm       = helm.eur
-    kubernetes = kubernetes.eur
-  }
-
-  namespace       = module.garuda_k8s_eur.namespace
-  name            = "wg-eur"
-  config          = module.wireguard_tunnel_eur.peers["edge"]
-  peer            = module.wireguard_tunnel_eur.peers["core"]
-  allowed_nets    = ["0.0.0.0/0"]
-  nic_attach      = ["backbone", "border"]
-  wireguard_image = var.wireguard_image
-  frr_image       = var.frr_sidecar_image
-  ospf = {
-    router_id         = var.edges["eur"].ospf_router_id_peer
-    interfaces        = [module.wireguard_tunnel_eur.peers["edge"].kernel_ifname]
-    default_originate = true
-  }
-
-  depends_on = [module.garuda_k8s_eur]
-}
-```
-
-The edge side sets `default_originate = true` so it originates the default route
-into the OSPF mesh.
-
-### Step 3: Deploy the hub-side WireGuard pod
-
-```hcl
-module "wireguard_kube_hub_eur" {
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v0.2.0"
-
-  providers = {
-    helm       = helm.hub
-    kubernetes = kubernetes.hub
-  }
-
-  namespace       = module.garuda_k8s_hub.namespace
-  name            = "wg-eur"
-  config          = module.wireguard_tunnel_eur.peers["core"]
-  peer            = module.wireguard_tunnel_eur.peers["edge"]
-  allowed_nets    = [module.wireguard_tunnel_eur.peers["edge"].subnet]
-  nic_attach      = ["backbone", "border"]
-  wireguard_image = var.wireguard_image
-  frr_image       = var.frr_sidecar_image
-  ospf = {
-    router_id  = var.edges["eur"].ospf_router_id_hub
-    interfaces = [module.wireguard_tunnel_eur.peers["core"].kernel_ifname]
-  }
-
-  depends_on = [module.garuda_k8s_hub]
-}
-```
-
-Both sides must reference their own cluster's `garuda_k8s` module via `depends_on`.
-Explicit Helm provider aliases (`helm.eur`, `helm.hub`) must be declared in
-`providers.tf` before adding a new cluster — see `examples/mini-site/garuda/providers.tf`
-for the alias pattern.
+`examples/mini-site` no longer has one: its nodes form one k3s cluster over the
+host mesh, so edges need no WireGuard tunnel to the hub (see
+[Reference topology](../getting-started/reference-topology.md)). A tunnel
+between two separate clusters is two terraform roots, each deploying its own
+`wireguard/kube` endpoint; see the `wireguard` component README for the
+current interface.
 
 ## k3s-to-RouterOS tunnel
 
@@ -138,9 +49,11 @@ Three modules work together:
 | `wireguard/kube`     | Deploys the WireGuard endpoint on the hub k3s cluster        |
 | `wireguard/routeros` | Configures the WireGuard interface and OSPF on RouterOS      |
 
-The existing hub-to-RouterOS tunnel (`wireguard_tunnel_hub_ros`,
-`wireguard_kube_hub_ros`, `wireguard_routeros_hub_ros`) in
-`examples/mini-site/garuda/main.tf` is the canonical reference for this pattern.
+The hub-to-RouterOS tunnel (`wireguard_tunnel_hub_ros`, `wireguard_kube_hub_ros`,
+`wireguard_routeros_hub_ros`) in `examples/mini-site/garuda/main.tf` is the
+canonical reference for this pattern — the snippets below are its shape, with
+the component versions mini-site pins. It is gated by `routeros_enabled` and
+is the only WireGuard tunnel of the site.
 
 ### Key distinction: tunnel_name vs kernel_ifname
 
@@ -154,22 +67,24 @@ object to each module.
 
 ### Step 1: Define the tunnel
 
-Add `endpoint_host` on both peers so each side can initiate the handshake:
+`endpoint_host` on both peers so each side can initiate the handshake; the hub
+side is reached through the Cloudflare record, the RouterOS side through its
+management address:
 
 ```hcl
 module "wireguard_tunnel_ros" {
-  source   = "git::https://github.com/garuda-tunnel/wireguard.git//tunnel?ref=v0.2.0"
-  name     = "ros"
+  source   = "git::https://github.com/garuda-tunnel/wireguard.git//tunnel?ref=v1.2.0"
+  name     = "wg_hub_ros"
   env_slug = var.env_slug
-  subnet   = "198.51.100.0/28"
+  subnet   = "192.0.2.160/28"          # hub_cidr and routeros_cidr sit inside it
   peers = {
     core = {
-      address       = "198.51.100.1"
-      listen_port   = 51822
+      address       = "192.0.2.161/28" # var.hub_ros.hub_cidr
+      listen_port   = 51822            # var.hub_ros.listen_port
       endpoint_host = var.cloudflare_hub.record_name
     }
     edge = {
-      address       = "198.51.100.2"
+      address       = "192.0.2.162/28" # var.hub_ros.routeros_cidr
       listen_port   = 51822
       endpoint_host = var.routeros.management_host
     }
@@ -181,7 +96,7 @@ module "wireguard_tunnel_ros" {
 
 ```hcl
 module "wireguard_kube_hub_ros" {
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v0.2.0"
+  source = "git::https://github.com/garuda-tunnel/wireguard.git//kube?ref=v4.0.2"
 
   providers = {
     helm       = helm.hub
@@ -190,40 +105,41 @@ module "wireguard_kube_hub_ros" {
 
   namespace       = module.garuda_k8s_hub.namespace
   name            = "wg-hub-ros"
-  config          = module.wireguard_tunnel_ros.peers["core"]
-  peer            = module.wireguard_tunnel_ros.peers["edge"]
-  allowed_nets    = ["0.0.0.0/0", "224.0.0.0/4"]
-  nic_attach      = ["backbone"]
+  self            = module.wireguard_tunnel_ros.peers["core"]
+  remote          = module.wireguard_tunnel_ros.peers["edge"]
   wireguard_image = var.wireguard_image
-  frr_image       = var.frr_sidecar_image
-  ospf = {
-    router_id  = var.hub_ros.ospf_router_id_hub
-    interfaces = [module.wireguard_tunnel_ros.peers["core"].kernel_ifname]
-  }
+  annotations     = module.garuda_guest_wireguard_kube_hub_ros[0].annotations
+  labels          = module.garuda_guest_wireguard_kube_hub_ros[0].labels
+  configmaps      = module.garuda_guest_wireguard_kube_hub_ros[0].configmaps
+  mtu_policy      = local.mtu_policy
 
   depends_on = [module.garuda_k8s_hub]
 }
 ```
 
+The pod is pinned to the hub node through its `garuda_guest` module
+(`garuda_guest.node`), like every hub workload.
+
 ### Step 3: Deploy RouterOS side
 
 ```hcl
 module "wireguard_routeros_ros" {
-  source = "git::https://github.com/garuda-tunnel/wireguard.git//routeros?ref=v0.2.0"
+  source = "git::https://github.com/garuda-tunnel/wireguard.git//routeros?ref=v2.0.0"
 
-  hostname     = var.routeros.hostname
-  config       = module.wireguard_tunnel_ros.peers["edge"]
-  peer         = module.wireguard_tunnel_ros.peers["core"]
-  subnet       = module.wireguard_tunnel_ros.subnet
-  allowed_nets = ["0.0.0.0/0"]
+  hostname       = var.routeros.hostname
+  self           = module.wireguard_tunnel_ros.peers["edge"]
+  remote         = module.wireguard_tunnel_ros.peers["core"]
+  subnet         = "192.0.2.160/28"
+  allowed_nets   = ["0.0.0.0/0", "224.0.0.0/4"]
   interface_list = "LAN"
+  mtu_policy     = local.mtu_policy
 
-  router_id = split("/", var.hub_ros.routeros_cidr)[0]
-  ospf_area = "0.0.0.0"
+  ospf_router_id = "192.0.2.162"       # split("/", var.hub_ros.routeros_cidr)[0]
+  ospf_area      = "0.0.0.0"
 }
 ```
 
-RouterOS resource names are prefixed with `env_slug` (e.g. `prod-ros`).
+RouterOS resource names are prefixed with `env_slug` (e.g. `mini-site-wg_hub_ros`).
 
 ## Further reading
 

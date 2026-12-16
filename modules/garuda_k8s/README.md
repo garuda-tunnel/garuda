@@ -265,4 +265,4 @@ metadata:
 - No host CNI binaries install on the node — that is `modules/k3s_cloud_init`'s job. This module only installs the in-cluster Multus DaemonSet.
 - No `hostNetwork` for Garuda workload pods. The Multus CNI DaemonSet installed when `install_cni = true` does use `hostNetwork` because that is how the CNI plugin binary is delivered to the kubelet; that exception is scoped to `kube-system` CNI installation, not application workloads.
 - No kubeconfig fetch. Consumers fetch `/etc/rancher/k3s/k3s.yaml` over SSH and rewrite the apiserver `server:` URL to a local SSH forward — see the consumer Terragrunt unit's `before_hook` (the `examples/mini-site/garuda` consumer uses `garuda-tunnel` for this).
-- No cluster-init / multi-node clustering. Each edge runs an independent single-node k3s server.
+- No cluster-init / multi-node clustering. The module joins nodes to nothing: in Kube-OVN mode the cluster over the host mesh already exists (mini-site: `examples/mini-site/infra` builds it through the infra.k3s collection), in bridge mode each node is its own single-node k3s server.
