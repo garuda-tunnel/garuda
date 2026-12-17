@@ -151,6 +151,8 @@ module "garuda_k8s_hub" {
 # restart, unlike --node-label, which is re-applied only when k3s starts).
 # Own field manager: Kube-OVN and k3s write their own node labels.
 resource "kubernetes_labels" "hub_service_lb" {
+  provider = kubernetes.hub
+
   api_version = "v1"
   kind        = "Node"
   metadata {
