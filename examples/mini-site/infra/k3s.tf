@@ -62,11 +62,16 @@ locals {
     }
   }
 
+  # Operator keys reach every bootstrapped node for user garuda (the
+  # username: prefix is the cloud metadata form; the access role adds to the
+  # admin user). The role never removes keys.
+  operator_authorized_keys = [for k in var.operator_ssh_keys : trimspace(replace(k, "/^[^:]+:/", ""))]
+
   # Host-step vars shared by every node; node_type and extra_packages are
   # merged per node.
   k3s_host_common = {
     bootstrap_user  = "ubuntu"
-    authorized_keys = [local.stand_public_key]
+    authorized_keys = concat([local.stand_public_key], local.operator_authorized_keys)
     firewall_mode   = "managed"
     # 100.64.0.0/16 is the Kube-OVN join CIDR: node-to-pod traffic arrives from
     # the ovn0 interface of that range, so the managed firewall must trust it.

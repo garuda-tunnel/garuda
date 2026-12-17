@@ -408,18 +408,21 @@ variable "host_mesh" {
   }
 }
 
-# --- Operator SSH keys appended to every managed VM ---
+# --- Operator SSH keys: cloud metadata on the edges, user garuda on every node ---
 variable "operator_ssh_keys" {
   type        = list(string)
   description = <<EOT
-Operator/extra SSH keys appended on every managed GCP and YC VM (GCP
-metadata['ssh-keys'], YC metadata ssh-keys through the *-oslogin guest agent);
-the Proxmox VMs take the stand key only. Each entry MUST be in
-`username:keytype keydata [comment]` format (e.g.
-`operator:ssh-ed25519 AAAA... operator@workstation`). The cloud guest agent on
-the VM creates the user on first contact and writes the key into that user's
-~/.ssh/authorized_keys. See modules/gcp_compute_host/README.md and
-modules/yc_compute_host/README.md for details.
+Operator/extra SSH keys. Each entry MUST be in `username:keytype keydata
+[comment]` format (e.g. `operator:ssh-ed25519 AAAA... operator@workstation`).
+On every GCP and YC VM the entry goes to cloud metadata as is (GCP
+metadata['ssh-keys'], YC metadata ssh-keys through the *-oslogin guest agent):
+the cloud guest agent creates that user on first contact and writes the key
+into its ~/.ssh/authorized_keys (see modules/gcp_compute_host/README.md and
+modules/yc_compute_host/README.md). The key without the `username:` prefix is
+also authorized for user `garuda` on every bootstrapped node (the Proxmox hub
+and every edge): the host step adds it on the next apply, without recreating
+VMs. The Proxmox cloud-init `user_account` is untouched; a key removed here
+is not removed from a node.
 EOT
   default     = []
 }

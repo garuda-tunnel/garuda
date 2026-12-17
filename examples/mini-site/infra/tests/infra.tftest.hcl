@@ -462,6 +462,56 @@ run "bootstrap_host_step_wiring" {
   }
 }
 
+# Validates: the host step authorizes the operator keys for user garuda on
+#   every bootstrapped node (the Proxmox hub included), not only through the
+#   cloud metadata of the edges; the stand key stays first and the cloud
+#   `username:` prefix is stripped.
+# Code: k3s.tf::local.operator_authorized_keys, local.k3s_host_common.authorized_keys.
+# Assertion: for hub, pt and de, authorized_keys == [stand key, bare operator
+#   key] with no `operator:` prefix left.
+# Method: Plan with the file-level operator_ssh_keys and mock providers, read
+#   the testing-only output test_k3s_host_vars.
+run "operator_keys_authorized_on_every_node" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(output.test_k3s_host_vars)) == toset(["hub", "pt", "de"])
+    error_message = "the host step must run on the hub and both edges"
+  }
+
+  assert {
+    condition = alltrue([for name, v in output.test_k3s_host_vars :
+      length(v.authorized_keys) == 2 &&
+      v.authorized_keys[0] == trimspace(file("tests/ssh_public_key.pub")) &&
+      v.authorized_keys[1] == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample operator@example"
+    ])
+    error_message = "every node's host step must authorize [stand key, operator key without the username: prefix] for user garuda"
+  }
+
+  assert {
+    condition     = alltrue([for name, v in output.test_k3s_host_vars : !anytrue([for k in v.authorized_keys : strcontains(k, "operator:")])])
+    error_message = "the cloud metadata `username:` prefix must be stripped (the access role adds the key to the admin user)"
+  }
+}
+
+# Validates: without operator_ssh_keys the host step still authorizes the
+#   stand key alone — the defaults of an existing site plan no change.
+# Code: k3s.tf::local.k3s_host_common.authorized_keys.
+# Assertion: authorized_keys == [stand key] on every bootstrapped node.
+# Method: Plan with operator_ssh_keys = [] and mock providers.
+run "operator_keys_empty_defaults_to_stand_key_only" {
+  command = plan
+
+  variables {
+    operator_ssh_keys = []
+  }
+
+  assert {
+    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.authorized_keys == [trimspace(file("tests/ssh_public_key.pub"))]])
+    error_message = "empty operator_ssh_keys must leave only the stand key on every node"
+  }
+}
+
 run "no_key_content" {
   command = plan
 

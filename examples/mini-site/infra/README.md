@@ -27,7 +27,12 @@ clusters are two terraform roots.
   v1.0.1): the hub additionally installs `qemu-guest-agent` (the cloud image
   ships none). Host keys are trust-on-first-use: a `terraform_data` per host
   runs `ssh-keyscan` into `var.known_hosts_file` (bounded retry, then a clear
-  failure). The runner has no outputs or destroy action.
+  failure). The runner has no outputs or destroy action. The step authorizes
+  the stand key and every `operator_ssh_keys` entry (its `username:` prefix
+  stripped) for user `garuda` on the hub and every edge, so an operator SSHes
+  into any node with `garuda@<host>` and their own key; a changed key list is
+  applied on the next apply without recreating VMs, and a key removed from
+  the list stays on the nodes (the role only adds).
 - With `proxmox.hub.data_disk_gb` set: give the hub a second, backed-up disk
   and mount the k3s data directory on it with `module.k3s_data_disk`
   (`infra.k3s.data_disk`) between the host step and the mesh (see below).
