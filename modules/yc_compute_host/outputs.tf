@@ -105,3 +105,8 @@ output "test_cloud_init_user_data" {
   sensitive   = true
   value       = local.needs_cloud_init ? data.cloudinit_config.this[0].rendered : null
 }
+
+output "test_ingress_rules" {
+  description = "Internal: the security group's ingress rules ({ protocol, port, from_port, to_port, v4_cidr_blocks, description }); empty without an SG. Testing use only."
+  value       = local.sg_enabled ? yandex_vpc_security_group.this[0].ingress : []
+}

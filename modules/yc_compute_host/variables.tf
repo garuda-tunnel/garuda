@@ -271,20 +271,35 @@ variable "labels" {
 }
 
 variable "default_ingress" {
-  description = "Create a yandex_vpc_security_group with SSH/HTTP/HTTPS/ICMP ingress from 0.0.0.0/0."
+  description = "Create a yandex_vpc_security_group with SSH/HTTP/HTTPS, UDP 0-65535 and ICMP ingress from 0.0.0.0/0. Prefer default_ingress = false plus ingress_ports (SSH, ICMP and the ports the host serves) for internet-facing hosts."
   type        = bool
   default     = true
 }
 
 variable "ingress_ports" {
-  description = "Additional ingress rules merged into the module-managed SG."
+  description = <<-EOT
+    Additional ingress rules merged into the module-managed SG. Each entry is
+    one ingress rule: tcp/udp need `port`; icmp takes no port (set none), which
+    allows ICMP as a whole (PMTU discovery, diagnostics).
+  EOT
   type = list(object({
     protocol     = string
-    port         = number
+    port         = optional(number)
     description  = string
     source_cidrs = optional(list(string), ["0.0.0.0/0"])
   }))
-  default = []
+  default  = []
+  nullable = false
+
+  validation {
+    condition     = alltrue([for r in var.ingress_ports : lower(r.protocol) == "icmp" || r.port != null])
+    error_message = "ingress_ports: tcp/udp entries need a port (a port-less rule would open every port); only icmp takes none."
+  }
+
+  validation {
+    condition     = alltrue([for r in var.ingress_ports : r.port == null || (r.port >= 1 && r.port <= 65535 && floor(r.port) == r.port)])
+    error_message = "ingress_ports: port must be an integer from 1 to 65535 when set."
+  }
 }
 
 variable "ingress_port_ranges" {

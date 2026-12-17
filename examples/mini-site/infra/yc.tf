@@ -51,9 +51,11 @@ module "yc_edges" {
 
   external_address = yandex_vpc_address.edge[each.key]
 
-  # default_ingress opens TCP 22/80/443, UDP 0-65535, ICMP — covers the
-  # EasyTier mesh port (peers dial UDP host_mesh.port) and WireGuard user tunnels.
-  default_ingress = true
+  # Edges serve the internet only SSH, the EasyTier mesh listener and ICMP
+  # (mesh.tf::local.edge_ingress_ports); not default_ingress, which would also
+  # open TCP 80/443 (served on the hub only since v2.1.3) and all of UDP.
+  default_ingress = false
+  ingress_ports   = local.edge_ingress_ports
 
   labels = {
     garuda_role    = "edge"

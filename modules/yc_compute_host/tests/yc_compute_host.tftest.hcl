@@ -117,6 +117,65 @@ run "contract_ingress_ports_add_rules" {
   }
 }
 
+# Validates: with default_ingress=false the caller composes the whole ingress
+#   through ingress_ports, including ICMP (PMTU discovery), which has no port
+#   in a YC SG rule.
+# Code: locals.tf::local.all_ingress_rules, main.tf::yandex_vpc_security_group.this.
+# Assertion: the ingress rules are exactly the caller's (TCP 22, UDP 11010,
+#   ICMP without port), all from 0.0.0.0/0; the default http/https and the
+#   UDP 0-65535 rule are gone; egress stays open.
+# Method: Plan with default_ingress=false, SSH + UDP + ICMP in ingress_ports.
+run "contract_ingress_ports_without_default_ingress_includes_portless_icmp" {
+  command = plan
+
+  variables {
+    default_ingress = false
+    ingress_ports = [
+      { protocol = "TCP", port = 22, description = "ssh" },
+      { protocol = "UDP", port = 11010, description = "mesh" },
+      { protocol = "ICMP", description = "pmtu" },
+    ]
+  }
+
+  assert {
+    condition = alltrue([
+      for r in yandex_vpc_security_group.this[0].ingress : (
+        r.protocol == "ICMP" ? r.port == null && r.from_port == null && r.to_port == null :
+        r.protocol == "TCP" ? r.port == 22 : r.protocol == "UDP" ? r.port == 11010 : false
+      ) && toset(r.v4_cidr_blocks) == toset(["0.0.0.0/0"])
+    ])
+    error_message = "every ingress_ports entry must map to one ingress rule from 0.0.0.0/0; ICMP carries no port"
+  }
+
+  assert {
+    condition     = length([for r in yandex_vpc_security_group.this[0].ingress : r if r.protocol != "ANY"]) == 3
+    error_message = "no default_ingress rule (http, https, UDP 0-65535) may be added when default_ingress=false"
+  }
+
+  assert {
+    condition     = length([for e in yandex_vpc_security_group.this[0].egress : e if e.protocol == "ANY"]) == 1
+    error_message = "egress stays open"
+  }
+}
+
+# Validates: an ingress_ports entry without a port is refused for TCP and UDP
+#   (YC would read it as any port).
+# Code: variables.tf::var.ingress_ports validation.
+# Assertion: plan fails on var.ingress_ports.
+# Method: Plan with a port-less TCP rule, expect_failures.
+run "contract_ingress_ports_reject_portless_tcp" {
+  command = plan
+
+  variables {
+    default_ingress = false
+    ingress_ports = [
+      { protocol = "TCP", description = "no port" },
+    ]
+  }
+
+  expect_failures = [var.ingress_ports]
+}
+
 run "contract_metadata_user_keys_merge_over_managed" {
   command = apply
 
@@ -585,4 +644,51 @@ run "user_data_parts_validation_rejects_shellscript_header" {
   }
 
   expect_failures = [var.user_data_parts]
+}
+
+# Validates: switching a live host from default_ingress to a composed
+#   ingress_ports set (garuda #210: drop TCP 80/443 and UDP 0-65535 from the
+#   internet) updates the security group in place and leaves the VM alone.
+# Code: main.tf::yandex_vpc_security_group.this, yandex_compute_instance.this (security_group_ids).
+# Assertion: the SG keeps its name (same resource, rules changed) and the
+#   instance id and SG binding are unchanged — nothing to replace. (Mock
+#   providers generate ids per attribute, so the binding is checked by shape.)
+# Method: Apply with default_ingress=true, then plan the switch on that state.
+run "switch_default_ingress_off_baseline" {
+  command = apply
+
+  assert {
+    condition     = length(yandex_vpc_security_group.this) == 1
+    error_message = "the starting point is the default security group, as on a live site"
+  }
+}
+
+run "contract_switch_default_ingress_off_keeps_instance_and_sg" {
+  command = plan
+
+  variables {
+    default_ingress = false
+    ingress_ports = [
+      { protocol = "TCP", port = 22, description = "ssh" },
+      { protocol = "ICMP", description = "pmtu" },
+    ]
+    labels = { previous_instance_id = run.switch_default_ingress_off_baseline.instance_id }
+  }
+
+  assert {
+    condition     = length(yandex_vpc_security_group.this) == 1 && yandex_vpc_security_group.this[0].name == "${yandex_compute_instance.this.name}-sg"
+    error_message = "the same security group (name derived from the instance name) must be updated, no destroy/create"
+  }
+
+  # sg_enabled stays true on both sides, so effective_sg_ids (the instance's
+  # binding) is the same list: the SG id is the instance's only change-free input.
+  assert {
+    condition     = length(yandex_compute_instance.this.network_interface[0].security_group_ids) == 1
+    error_message = "the instance must stay bound to exactly the module's security group"
+  }
+
+  assert {
+    condition     = yandex_compute_instance.this.id == var.labels.previous_instance_id
+    error_message = "the instance must not be replaced or touched by an ingress change"
+  }
 }

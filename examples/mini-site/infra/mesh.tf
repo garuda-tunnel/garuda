@@ -56,6 +56,21 @@ locals {
     nodes     = local.mesh_nodes
   }
 
+  # What a cloud edge accepts from the internet (gcp.tf, yc.tf): SSH (the
+  # operator and the controller's bootstrap, mesh and k3s steps dial the public
+  # IP), the EasyTier listener on the mesh port over both protocols the
+  # collection listens on (infra.easytier.mesh: udp:// and tcp://0.0.0.0:<port>;
+  # peers dial udp), and ICMP (PMTU discovery, diagnostics). Nothing else is
+  # served on an edge's public IP: the portal, Firezone's WireGuard and the
+  # ServiceLB pods run on the hub (mini-site/garuda), the edge border-routers
+  # only egress. Protocols in the YC SG enum form; the GCP module lower-cases.
+  edge_ingress_ports = [
+    { protocol = "TCP", port = 22, description = "ssh" },
+    { protocol = "UDP", port = var.host_mesh.port, description = "easytier-mesh" },
+    { protocol = "TCP", port = var.host_mesh.port, description = "easytier-mesh" },
+    { protocol = "ICMP", description = "pmtu" },
+  ]
+
   # k3s flags as k3s config keys. Workload pods set these sysctls in their
   # netns; kubelet treats them as unsafe unless allow-listed.
   #

@@ -22,7 +22,10 @@ clusters are two terraform roots.
   below). The Ubuntu cloud image is a one-time stand preparation outside
   Terraform; pass its volid as `proxmox.image_file_id`.
 - Provision the edge VMs on GCP (`modules/gcp_compute_host`) or on Yandex
-  Cloud (`modules/yc_compute_host`), chosen per edge by `edges[*].cloud`.
+  Cloud (`modules/yc_compute_host`), chosen per edge by `edges[*].cloud`. An
+  edge's public IP accepts from the internet only SSH (TCP 22), the EasyTier
+  mesh port over TCP and UDP (`host_mesh.port`) and ICMP; see "Edge exposure"
+  below.
 - Prepare every node with `module.k3s_host` (ansible-role v1.0.1, infra.k3s
   v1.0.1): the hub additionally installs `qemu-guest-agent` (the cloud image
   ships none). Host keys are trust-on-first-use: a `terraform_data` per host
@@ -182,12 +185,34 @@ state outputs.
   derived: adding or removing an edge never shifts another node's address
   (OVN remembers the Node IP). They must be inside `host_mesh.subnet`, unique,
   and differ from the hub's; a violation fails the plan.
-- Firewall for the mesh port: peers dial UDP `host_mesh.port`. GCP and YC
-  edges are covered by `default_ingress` (all UDP open); on the Proxmox hub the
-  collection's own guard accepts the port on the underlay interface only (it
-  drops it everywhere else), so the site's upstream filter must pass
-  `host_mesh.port` UDP to the hub.
+- Firewall for the mesh port: the collection listens on `udp://` and
+  `tcp://0.0.0.0:<host_mesh.port>` and peers dial UDP, so every GCP and YC
+  edge opens both protocols on that port (part of "Edge exposure" below); on
+  the Proxmox hub the collection's own guard accepts the port on the underlay
+  interface only (it drops it everywhere else), so the site's upstream filter
+  must pass `host_mesh.port` UDP and TCP to the hub.
 - The mesh MTU leaves 1280 for pods (`pod_mtu <= mtu - 100` in garuda).
+
+## Edge exposure
+
+A cloud edge (`gcp.tf`, `yc.tf`) is an internet-facing k3s agent. Its firewall
+(GCP) or security group (YC) accepts from `0.0.0.0/0` exactly:
+
+| Rule | Why |
+|---|---|
+| TCP 22 | The operator (`garuda@<public IP>`) and the controller: the k3s-bootstrap host step, the mesh and the k3s plays connect to the public IP (`connection_data_edges`). |
+| TCP and UDP `host_mesh.port` | The EasyTier listener (`infra.easytier.mesh`: `udp://` and `tcp://0.0.0.0:<port>`; peers dial UDP). The port comes from `host_mesh.port`, never a constant. |
+| ICMP | PMTU discovery (the mesh MTU is below the underlay's) and diagnostics. |
+
+Nothing else: the portal, Firezone's WireGuard listener and the ServiceLB
+pods run on the hub only (`mini-site/garuda`), the per-edge border-routers
+only egress, and Kube-OVN's Geneve runs on the mesh, not on the public NIC.
+The edges therefore use `default_ingress = false` plus `ingress_ports`
+(`mesh.tf::local.edge_ingress_ports`); `default_ingress` would add TCP 80/443
+and **all of UDP 0-65535** from the internet. Until v2.1.3 the edges used it;
+applying this unit on such a site updates the firewall / security group rules
+in place — no VM or address is recreated (`tests/infra.tftest.hcl`,
+`edge_ingress_is_ssh_mesh_and_icmp_only`).
 
 ## Firezone portal name (`firezone_fqdn`)
 

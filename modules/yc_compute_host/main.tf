@@ -37,6 +37,8 @@ resource "yandex_vpc_security_group" "this" {
   description = "Managed by garuda yc_compute_host for ${local.instance_name}"
   network_id  = coalesce(var.network_id, data.yandex_vpc_subnet.primary.network_id)
 
+  # One rule per ingress_ports entry. A port-less entry (ICMP) sends no port:
+  # YC reads that as the whole protocol, which is the only form ICMP takes.
   dynamic "ingress" {
     for_each = local.all_ingress_rules
     content {
@@ -47,7 +49,7 @@ resource "yandex_vpc_security_group" "this" {
     }
   }
 
-  # ICMP is a separate block because YC SG ICMP rules don't have a port field.
+  # ICMP of the default set. YC SG ICMP rules have no port field.
   dynamic "ingress" {
     for_each = var.default_ingress ? [1] : []
     content {

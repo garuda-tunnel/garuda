@@ -194,6 +194,89 @@ run "yc_edge_planned" {
   }
 }
 
+# Validates: a cloud edge accepts from the internet only what it serves there:
+#   SSH (operator and the controller's bootstrap/mesh/k3s steps), the EasyTier
+#   mesh listener on host_mesh.port over both protocols the collection listens
+#   on (TCP and UDP) and ICMP (PMTU discovery) — no HTTP/HTTPS (ServiceLB is
+#   hub-only), no UDP range, no other port.
+# Code: gcp.tf::module.gcp_edges, yc.tf::module.yc_edges (default_ingress=false,
+#   ingress_ports from host_mesh.port); mesh.tf::local.mesh.port.
+# Assertion: on both clouds the planned rules are exactly
+#   tcp/22, tcp/<port>, udp/<port> and icmp, all from 0.0.0.0/0, with <port>
+#   taken from host_mesh.port (not a constant).
+# Method: Plan with a GCP edge, a YC edge and a non-default host_mesh.port;
+#   read the firewall allow blocks and the SG ingress rules.
+run "edge_ingress_is_ssh_mesh_and_icmp_only" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address    = "10.200.0.10"
+      subnet              = "10.200.0.0/24"
+      port                = 12010
+      network_secret_file = "/tmp/mini-site-tests-mesh/secret"
+    }
+    edges = {
+      pt = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.0.11"
+      }
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
+  }
+
+  # { "tcp/22", "tcp/<port>", "udp/<port>", "icmp" } as protocol/port-set pairs.
+  assert {
+    condition = alltrue([
+      for k in ["pt"] : toset([
+        for a in module.gcp_edges[k].test_ingress_rules :
+        a.protocol == "icmp" ? "icmp" : "${a.protocol}/${join(",", a.ports)}"
+      ]) == toset(["tcp/22", "tcp/${var.host_mesh.port}", "udp/${var.host_mesh.port}", "icmp"])
+    ])
+    error_message = "the GCP edge firewall must allow exactly SSH, the mesh port over TCP and UDP, and ICMP"
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["pt"] : alltrue([
+        for a in module.gcp_edges[k].test_ingress_rules : toset(a.source_ranges) == toset(["0.0.0.0/0"])
+      ])
+    ])
+    error_message = "the GCP edge firewall rules must keep the internet as source"
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["ya"] : alltrue([
+        for r in module.yc_edges[k].test_ingress_rules : toset(r.v4_cidr_blocks) == toset(["0.0.0.0/0"])
+      ])
+    ])
+    error_message = "the YC edge security group rules must keep the internet as source"
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["ya"] : toset([
+        for r in module.yc_edges[k].test_ingress_rules : "${lower(r.protocol)}/${r.port == null ? "any" : r.port}"
+      ]) == toset(["tcp/22", "tcp/${var.host_mesh.port}", "udp/${var.host_mesh.port}", "icmp/any"])
+    ])
+    error_message = "the YC edge security group must allow exactly SSH, the mesh port over TCP and UDP, and ICMP (port-less: YC's only form for ICMP)"
+  }
+}
 # Validates: the per-cloud required fields are enforced at plan time — a GCP
 #   edge without machine_type/region/zone, a yc edge without its yc object, a
 #   yc edge without var.yc and a yc edge without the YC service-account key

@@ -80,6 +80,62 @@ run "contract_ingress_ports_add_allow_blocks" {
   }
 }
 
+# Validates: with default_ingress=false the caller composes the whole ingress
+#   through ingress_ports, including ICMP (PMTU discovery), which carries no
+#   port: the allow block is exactly { protocol = "icmp" }.
+# Code: locals.tf::local.extra_allow_list (ports null when port is null).
+# Assertion: the firewall holds exactly the caller's rules; the ICMP rule has
+#   no ports and the source is the default 0.0.0.0/0.
+# Method: Plan with default_ingress=false, SSH + UDP + ICMP in ingress_ports.
+run "contract_ingress_ports_without_default_ingress_includes_portless_icmp" {
+  command = plan
+
+  variables {
+    default_ingress = false
+    ingress_ports = [
+      { protocol = "tcp", port = 22, description = "ssh" },
+      { protocol = "udp", port = 11010, description = "mesh" },
+      { protocol = "icmp", description = "pmtu" },
+    ]
+  }
+
+  assert {
+    condition = alltrue([
+      for a in google_compute_firewall.this[0].allow :
+      a.protocol == "icmp" ? a.ports == null : length(a.ports) == 1 && a.ports[0] == (a.protocol == "tcp" ? "22" : "11010")
+    ])
+    error_message = "every ingress_ports entry must map to one allow block; ICMP carries no ports"
+  }
+
+  assert {
+    condition     = length(google_compute_firewall.this[0].allow) == 3
+    error_message = "no default_ingress rule (HTTP, HTTPS, UDP 0-65535) may be added when default_ingress=false"
+  }
+
+  assert {
+    condition     = toset(google_compute_firewall.this[0].source_ranges) == toset(["0.0.0.0/0"])
+    error_message = "ingress_ports default to 0.0.0.0/0"
+  }
+}
+
+# Validates: an ingress_ports entry without a port is refused for TCP and UDP
+#   (the rule would silently mean "all ports").
+# Code: variables.tf::var.ingress_ports validation.
+# Assertion: plan fails on var.ingress_ports.
+# Method: Plan with a port-less tcp rule, expect_failures.
+run "contract_ingress_ports_reject_portless_tcp" {
+  command = plan
+
+  variables {
+    default_ingress = false
+    ingress_ports = [
+      { protocol = "tcp", description = "no port" },
+    ]
+  }
+
+  expect_failures = [var.ingress_ports]
+}
+
 run "contract_attached_disk_attaches_caller_disk_id" {
   command = plan
 
@@ -681,4 +737,44 @@ run "user_data_parts_validation_rejects_shellscript_header" {
   }
 
   expect_failures = [var.user_data_parts]
+}
+
+# Validates: switching a live host from default_ingress to a composed
+#   ingress_ports set (garuda #210: drop TCP 80/443 and UDP 0-65535 from the
+#   internet) updates the firewall in place and leaves the VM alone.
+# Code: main.tf::google_compute_firewall.this, google_compute_instance.this (instance_tags).
+# Assertion: the firewall keeps its name and target tag (same resource, allow
+#   blocks changed) and the instance id and tags are unchanged — nothing to
+#   replace.
+# Method: Apply with default_ingress=true, then plan the switch on that state.
+run "switch_default_ingress_off_baseline" {
+  command = apply
+
+  assert {
+    condition     = length(google_compute_firewall.this) == 1
+    error_message = "the starting point is the default firewall, as on a live site"
+  }
+}
+
+run "contract_switch_default_ingress_off_keeps_instance_and_firewall" {
+  command = plan
+
+  variables {
+    default_ingress = false
+    ingress_ports = [
+      { protocol = "tcp", port = 22, description = "ssh" },
+      { protocol = "icmp", description = "pmtu" },
+    ]
+    labels = { previous_instance_id = run.switch_default_ingress_off_baseline.instance_id }
+  }
+
+  assert {
+    condition     = length(google_compute_firewall.this) == 1 && google_compute_firewall.this[0].name == "garuda-fw-${google_compute_instance.this.name}"
+    error_message = "the same firewall (name and tag derived from the instance name) must be updated, no destroy/create"
+  }
+
+  assert {
+    condition     = output.instance_id == var.labels.previous_instance_id
+    error_message = "the instance must not be replaced or touched by an ingress change"
+  }
 }

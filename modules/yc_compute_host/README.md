@@ -8,7 +8,8 @@ Provisions a Linux VM in Yandex Cloud with:
 - Optional caller-owned disks attached via `attached_disks` (caller creates
   `yandex_compute_disk`; module attaches, formats on first boot, mounts)
 - Caller-owned reserved public IP (`external_address`), attached as one-to-one NAT
-- Optional security group with SSH/HTTP/HTTPS/ICMP/UDP-all ingress
+- Optional security group: `default_ingress` (SSH/HTTP/HTTPS, UDP 0-65535,
+  ICMP) or a composed `ingress_ports` set (see "Ingress")
 
 ## SSH key management
 
@@ -85,8 +86,8 @@ the OS Login profile's login as the SSH user.
 | `ssh_keys`                | _(required)_                     | List of raw `user:public_key` lines for metadata['ssh-keys']. Pass `[]` to opt into "generated admin key only" mode. Format-validated; rejects malformed entries and entries with an embedded line break (each must be a single line; a trailing newline as returned by `file("*.pub")` is trimmed); `null` is not allowed (`nullable = false`). |
 | `oslogin_enabled`         | `false`                          | Opt-in. When `true`, sets `metadata["enable-oslogin"]="true"` and the guest agent abandons `metadata["ssh-keys"]` in favour of OS Login profiles. Requires org-level OS Login + per-user profile + `compute.osLogin` role. |
 | `attached_disks`          | `[]`                             | Caller-owned disks to attach and mount. Each entry: `{ disk_id, device_name, mount_path, fs_type }`. The module never creates disks. See "With attached disks" below. |
-| `default_ingress`         | `true`                           | Create module-managed SG (SSH/HTTP/HTTPS/ICMP/UDP-all from 0.0.0.0/0). |
-| `ingress_ports`           | `[]`                             | Additional ingress rules merged into the module-managed SG.            |
+| `default_ingress`         | `true`                           | Create module-managed SG (SSH/HTTP/HTTPS, UDP 0-65535, ICMP from 0.0.0.0/0). Prefer `false` plus `ingress_ports` for internet-facing hosts; see "Ingress". |
+| `ingress_ports`           | `[]`                             | Additional ingress rules merged into the module-managed SG: `{ protocol, port, description, source_cidrs }`; tcp/udp need `port`, icmp takes none. See "Ingress". |
 | `metadata`                | `{}`                             | Caller-supplied metadata; merges over module-managed `ssh-keys` and `user-data`. |
 | `user_data_parts`         | `[]`                             | Additional cloud-config documents (each starting with `#cloud-config`) merged after the module's data-disk bootstrap. See "Extending cloud-init" below. |
 | `labels`                  | `{}`                             | Instance labels.                                                       |
@@ -146,6 +147,33 @@ stop and no replacement (provider source
 v0.243.0). External connectivity is briefly interrupted.
 
 The following examples assume the `yandex_vpc_address.host` above.
+
+### Ingress
+
+One security group, named `<instance name>-sg` and bound to the VM's NIC,
+is created when `default_ingress` is true or `ingress_ports` /
+`ingress_port_ranges` is non-empty; its egress is always open
+(`ANY` to `0.0.0.0/0`). `default_ingress` (the default) opens TCP 22/80/443,
+**UDP 0-65535** and ICMP from `0.0.0.0/0`; `ingress_ports` adds one rule per
+entry (each with its own `source_cidrs`).
+
+For an internet-facing host that serves only some of that, set
+`default_ingress = false` and compose the set through `ingress_ports`:
+
+```hcl
+default_ingress = false
+ingress_ports = [
+  { protocol = "TCP", port = 22, description = "ssh" },
+  { protocol = "UDP", port = 11010, description = "mesh" },
+  { protocol = "ICMP", description = "pmtu" },
+]
+```
+
+Protocols are the YC SG enum (`TCP`, `UDP`, `ICMP`). `tcp`/`udp` entries need
+`port`; `icmp` takes none (YC has no port on an ICMP rule: ICMP as a whole,
+for PMTU discovery and diagnostics). Switching an existing host between the
+two forms updates the group's rules in place — the instance and its address
+are untouched.
 
 ### Minimal
 

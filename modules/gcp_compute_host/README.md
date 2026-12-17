@@ -7,7 +7,8 @@ Provisions a Linux VM in Google Cloud with:
 - Operator/extra ssh keys passed verbatim through metadata
 - Optional caller-owned disks attached via `attached_disks` (caller creates
   `google_compute_disk`; module attaches, formats on first boot, mounts)
-- Optional firewall rule with SSH/HTTP/HTTPS/ICMP/UDP-all ingress
+- Optional firewall rule: `default_ingress` (SSH/HTTP/HTTPS, UDP 0-65535, ICMP)
+  or a composed `ingress_ports` set (see "Ingress")
 
 ## SSH key management
 
@@ -51,8 +52,8 @@ not having the variable defined at all.
 | `ssh_public_key`          | `null`                        | External public key for `ssh_user` in `user`-less OpenSSH form (`keytype keydata [comment]`), a single line: a trailing newline (`file("*.pub")`) is trimmed, an embedded line break is rejected. When set, no `tls_private_key` is created and `connection_data.ssh_private_key` is null — the caller connects with its own private key by path. |
 | `ssh_keys`                | _(required)_                  | List of raw `user:public_key` lines for metadata['ssh-keys']. Pass `[]` to opt into "managed deploy user key only" mode. Format-validated; rejects malformed entries and entries with an embedded line break (each must be a single line; a trailing newline as returned by `file("*.pub")` is trimmed); `null` is not allowed (`nullable = false`). |
 | `attached_disks`          | `[]`                          | Caller-owned disks to attach and mount. Each entry: `{ disk_id, device_name, mount_path, fs_type }`. The module never creates disks. See "With attached disks" below. |
-| `default_ingress`         | `true`                        | Create module-managed firewall rule (SSH/HTTP/HTTPS/ICMP/UDP-all).   |
-| `ingress_ports`           | `[]`                          | Additional ingress rules.                                            |
+| `default_ingress`         | `true`                        | Create module-managed firewall rule (SSH/HTTP/HTTPS, UDP 0-65535, ICMP from 0.0.0.0/0). Prefer `false` plus `ingress_ports` for internet-facing hosts; see "Ingress". |
+| `ingress_ports`           | `[]`                          | Additional ingress rules: `{ protocol, port, description, source_cidrs }`; tcp/udp need `port`, icmp takes none. See "Ingress". |
 | `allow_stopping_for_update` | `false`                     | Allow GCP to stop the VM to apply changes.                           |
 | `metadata`                | `{}`                          | Caller-supplied metadata; merges over module-managed keys.           |
 | `user_data_parts`         | `[]`                          | Additional cloud-config documents (each starting with `#cloud-config`) merged after the module's data-disk bootstrap. See "Extending cloud-init" below. |
@@ -105,6 +106,31 @@ module "vm" {
 Changing the address briefly interrupts external connectivity while the access
 config is detached and reattached. The address must be external and in the VM's
 region. Set the address region explicitly as a region name, not a self-link.
+
+### Ingress
+
+One firewall, named and targeted by the tag `garuda-fw-<instance name>`, is
+created when `default_ingress` is true or `ingress_ports` is non-empty.
+`default_ingress` (the default) opens TCP 22/80/443, **UDP 0-65535** and
+ICMP from `0.0.0.0/0`; `ingress_ports` adds one allow block per entry.
+GCE firewall rules carry no per-rule source: every rule shares the union of
+the sources (the default `0.0.0.0/0` plus every `source_cidrs`).
+
+For an internet-facing host that serves only some of that, set
+`default_ingress = false` and compose the set through `ingress_ports`:
+
+```hcl
+default_ingress = false
+ingress_ports = [
+  { protocol = "tcp", port = 22, description = "ssh" },
+  { protocol = "udp", port = 11010, description = "mesh" },
+  { protocol = "icmp", description = "pmtu" },
+]
+```
+
+`tcp`/`udp` entries need `port`; `icmp` takes none (ICMP as a whole: PMTU
+discovery and diagnostics). Switching an existing host between the two forms
+updates the firewall in place — the instance and its address are untouched.
 
 ### Migrating an existing module-owned address
 

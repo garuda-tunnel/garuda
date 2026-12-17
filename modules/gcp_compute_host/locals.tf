@@ -68,10 +68,11 @@ locals {
     { protocol = "udp", ports = ["0-65535"] },
     { protocol = "icmp", ports = [] },
   ] : []
+  # A port-less entry (icmp) yields no ports: GCP then allows the whole protocol.
   extra_allow_list = [
     for rule in var.ingress_ports : {
       protocol = lower(rule.protocol)
-      ports    = [tostring(rule.port)]
+      ports    = rule.port == null ? null : [tostring(rule.port)]
     }
   ]
 

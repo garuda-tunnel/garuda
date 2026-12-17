@@ -5,7 +5,7 @@
 
 locals {
   # renovate: datasource=gitlab-tags depName=garuda/k3s-bootstrap
-  k3s_collection = { source = "git+${var.sources_prefix}/k3s-bootstrap.git", ref = "v1.0.1" }
+  k3s_collection = { source = "git+${var.sources_prefix}/k3s-bootstrap.git", ref = "v1.0.2" }
 
   # Edges by cloud: each cloud's resources and module take only its own.
   gcp_edges = { for k, e in var.edges : k => e if e.cloud == "gcp" }

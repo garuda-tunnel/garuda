@@ -68,10 +68,9 @@ locals {
     { protocol = "TCP", port = 443, description = "https", source_cidrs = ["0.0.0.0/0"] },
   ] : []
 
-  # TCP/UDP rules only. ICMP is handled separately in main.tf because YC SG
-  # resource has different schema for ICMP (no port field).
-  # User-supplied ingress_ports must specify a port number; ICMP cannot be
-  # added via ingress_ports — set default_ingress=true to include ICMP.
+  # TCP/UDP rules of the default set. ICMP is a separate block in main.tf
+  # because the YC SG resource has a different schema for ICMP (no port);
+  # an ICMP rule on its own goes through ingress_ports with no port.
   all_ingress_rules = concat(local.default_ingress_rules, var.ingress_ports)
 
   effective_sg_ids = concat(

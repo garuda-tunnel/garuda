@@ -115,3 +115,10 @@ output "test_boot_image" {
   description = "Internal: boot image spec from the instance config (var.image; lifecycle ignores upstream family drift). Testing use only."
   value       = google_compute_instance.this.boot_disk[0].initialize_params[0].image
 }
+
+output "test_ingress_rules" {
+  description = "Internal: the firewall's allow blocks with the firewall's source ranges on each ({ protocol, ports, source_ranges }); empty without a firewall. Testing use only."
+  value = local.firewall_enabled ? [
+    for a in google_compute_firewall.this[0].allow : merge({}, a, { source_ranges = google_compute_firewall.this[0].source_ranges })
+  ] : []
+}
