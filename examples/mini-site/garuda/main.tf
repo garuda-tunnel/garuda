@@ -142,6 +142,27 @@ module "garuda_k8s_hub" {
   kube_ovn = local.hub_kube_ovn
 }
 
+# --- ServiceLB on the hub node only ---
+# Every node of the one cluster is a ServiceLB candidate while no node carries
+# the allow-list label, so svclb-traefik ran on each edge too and the portal
+# answered on every edge's public IP. With any node labelled, ServiceLB hosts
+# LoadBalancer pods on labelled nodes only; the controller reacts to the label
+# event, so this takes effect on a running site in the same apply (no k3s
+# restart, unlike --node-label, which is re-applied only when k3s starts).
+# Own field manager: Kube-OVN and k3s write their own node labels.
+resource "kubernetes_labels" "hub_service_lb" {
+  api_version = "v1"
+  kind        = "Node"
+  metadata {
+    name = local.hub_node
+  }
+  labels = {
+    "svccontroller.k3s.cattle.io/enablelb" = "true"
+  }
+
+  field_manager = "garuda-mini-site-servicelb"
+}
+
 # --- garuda_guest intent for hub-ros WireGuard workload ---
 # Hub-ros: ospf-router profile; redistributes kernel routes so RouterOS learns
 # backbone subnets via OSPF. Transit consumer (PBR) for RouterOS traffic.

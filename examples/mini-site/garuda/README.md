@@ -7,6 +7,10 @@ This Terragrunt unit deploys Garuda workloads. It depends on `infra/` outputs.
 - Deploy the workloads of the site's **one k3s cluster** (the hub, whose nodes
   are joined over the host mesh): backbone network, CNPG operator, Firezone
   database, Firezone v3, `ipt_server`, one border-router per edge node.
+- Keep ServiceLB on the hub node: the hub node is labelled
+  `svccontroller.k3s.cattle.io/enablelb=true`, so k3s places LoadBalancer pods
+  (`svclb-traefik`, hence the portal) on the hub only, never on an edge whose
+  public IP must not serve it.
 - Deploy the hub-to-RouterOS WireGuard tunnel (single path, when enabled).
 - Configure routing policy via `ipt_route_groups` and `pinning_egress`.
 
@@ -181,6 +185,13 @@ What the topology gives:
   refuses them from an edge; on the stand the issuer then stays
   `ErrRegisterACMEAccount` and the Gateway gets no certificate). Everything
   else floats.
+- **ServiceLB stays on the hub** (`kubernetes_labels.hub_service_lb`): the hub
+  node carries `svccontroller.k3s.cattle.io/enablelb=true`, the k3s allow-list
+  that makes ServiceLB host LoadBalancer pods (`svclb-traefik`, so the portal
+  and the Gateway) on labelled nodes only. The label is set through the API,
+  so a plain apply moves the LB pods off the edges of a running site; the
+  portal is then served through the hub's address only, not the edge public
+  IPs.
 - **Kube-OVN** is the primary CNI (`garuda_k8s.kube_ovn`), and
   `mtu_policy.site_mtu` is `pod_mtu`. `backbone_subnet` and `border_subnet`
   must lie outside the Kube-OVN pod/service CIDRs (`10.42.0.0/16`,

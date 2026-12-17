@@ -1,6 +1,7 @@
 # Validates the one-cluster topology: a bare border-router per edge runs on the
 # hub provider pair pinned to its node, hub workloads are pinned to the hub
-# node, and egress roles resolve to the edge border-router router-ids. The
+# node, ServiceLB (the traefik LoadBalancer, hence the portal) runs on the hub
+# node only, and egress roles resolve to the edge border-router router-ids. The
 # mesh precondition is covered by infra_mesh.tftest.hcl.
 
 mock_provider "routeros" {}
@@ -216,6 +217,55 @@ run "one_cluster_topology" {
   assert {
     condition     = jsonencode(output.egress_deployments) == jsonencode({ de = "border-router-de", pt = "border-router-pt", border = "border-router" })
     error_message = "the per-edge border-routers are the egress of their role"
+  }
+}
+
+# Validates: the k3s ServiceLB allow-list label sits on the hub node and on no
+#   other node. With any node labelled svccontroller.k3s.cattle.io/enablelb,
+#   ServiceLB hosts LoadBalancer pods (svclb-traefik, so the Firezone portal)
+#   only on labelled nodes; unlabeled, it uses every node, and the portal then
+#   answers on every edge's public IP too.
+# Code: main.tf::kubernetes_labels.hub_service_lb (one_cluster.hub_node)
+# Assertion: the resource labels Node <one_cluster.hub_node>, with exactly
+#   that key, and that node is none of the edges keys.
+# Method: Plan with a hub node name unlike the literal "hub" (so the label is
+#   proven to follow one_cluster.hub_node, not a constant) and inspect the
+#   resource (mock kubernetes.hub provider).
+run "service_lb_only_on_the_hub_node" {
+  command = plan
+
+  variables {
+    one_cluster = { hub_node = "k3s-hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+    infra_mesh = {
+      interface = "mesh0"
+      mtu       = 1380
+      port      = 11010
+      subnet    = "10.200.0.0/24"
+      hub_ip    = "10.200.0.10"
+      nodes = {
+        k3s-hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+        pt      = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+        de      = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
+      }
+    }
+    host_lans = {}
+  }
+
+  assert {
+    condition     = kubernetes_labels.hub_service_lb.metadata[0].name == var.one_cluster.hub_node
+    error_message = "the ServiceLB allow-list label must sit on one_cluster.hub_node, the node the hub pins and Kube-OVN master share"
+  }
+
+  assert {
+    condition     = jsonencode(kubernetes_labels.hub_service_lb.labels) == jsonencode({ "svccontroller.k3s.cattle.io/enablelb" = "true" })
+    error_message = "the hub node must carry exactly svccontroller.k3s.cattle.io/enablelb=true (the k3s ServiceLB allow-list label) and no other label"
+  }
+
+  # Only the hub: the edge keys are cluster nodes too, and the labelled node
+  # must not be one of them.
+  assert {
+    condition     = alltrue([for k in keys(var.edges) : k != kubernetes_labels.hub_service_lb.metadata[0].name])
+    error_message = "no edge node may carry the ServiceLB allow-list label"
   }
 }
 
