@@ -26,6 +26,7 @@ resource "proxmox_virtual_environment_vm" "hub" {
 
   cpu {
     cores = var.proxmox.hub.cores
+    type  = var.proxmox.hub.cpu_type
   }
 
   memory {
@@ -104,6 +105,7 @@ resource "proxmox_virtual_environment_vm" "client" {
 
   cpu {
     cores = var.proxmox.client.cores
+    type  = var.proxmox.client.cpu_type
   }
 
   memory {

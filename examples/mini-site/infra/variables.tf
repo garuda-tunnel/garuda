@@ -29,7 +29,10 @@ variable "sources_prefix" {
 variable "proxmox" {
   description = <<EOT
 Proxmox VE node, pool, storage, network and per-VM sizing for the hub and
-the optional test client VM. The provider API token is never a variable: it
+the optional test client VM. Both cpu_type inputs default to "host" because
+these VMs are pinned to their node and qemu64 lacks instructions required by
+current runtime images. Changing cpu_type reboots the VM in place once through
+the provider's default reboot_after_update behavior. The provider API token
 comes from the PROXMOX_VE_API_TOKEN environment variable.
 EOT
   type = object({
@@ -44,6 +47,7 @@ EOT
     hub = object({
       address   = string
       cores     = number
+      cpu_type  = optional(string, "host")
       memory_mb = number
       disk_gb   = number
       # Optional second disk (virtio1, serial garuda-data, included in the
@@ -62,6 +66,7 @@ EOT
     client = optional(object({
       address   = string
       cores     = number
+      cpu_type  = optional(string, "host")
       memory_mb = number
       disk_gb   = number
     }))

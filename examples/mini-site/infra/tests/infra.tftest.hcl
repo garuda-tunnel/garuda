@@ -426,6 +426,53 @@ run "vms_in_pool" {
   }
 }
 
+# Verify that the default exposes the host instructions required by runtime images.
+run "proxmox_vms_default_to_host_cpu" {
+  command = plan
+
+  assert {
+    condition     = proxmox_virtual_environment_vm.hub.cpu[0].type == "host" && proxmox_virtual_environment_vm.client[0].cpu[0].type == "host"
+    error_message = "both VMs must default to the host CPU model instead of qemu64"
+  }
+}
+
+# Verify that callers can select distinct portable CPU models for the two VMs.
+run "proxmox_vms_accept_cpu_type_overrides" {
+  command = plan
+
+  variables {
+    proxmox = {
+      endpoint      = "https://proxmox.example.net/"
+      node_name     = "node1"
+      pool_id       = "garuda-test"
+      datastore_id  = "local-lvm"
+      bridge        = "vmbr0"
+      image_file_id = "local:import/ubuntu-example.qcow2"
+      gateway       = "203.0.113.1"
+      dns_servers   = ["192.0.2.53", "198.51.100.53"]
+      hub = {
+        address   = "203.0.113.184"
+        cores     = 2
+        cpu_type  = "x86-64-v3"
+        memory_mb = 4096
+        disk_gb   = 40
+      }
+      client = {
+        address   = "203.0.113.185"
+        cores     = 1
+        cpu_type  = "x86-64-v2-AES"
+        memory_mb = 2048
+        disk_gb   = 20
+      }
+    }
+  }
+
+  assert {
+    condition     = proxmox_virtual_environment_vm.hub.cpu[0].type == "x86-64-v3" && proxmox_virtual_environment_vm.client[0].cpu[0].type == "x86-64-v2-AES"
+    error_message = "each VM must use its own configured CPU model"
+  }
+}
+
 run "edges_image_is_ubuntu_2604" {
   command = plan
 

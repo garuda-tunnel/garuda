@@ -81,6 +81,16 @@ underlay_ip, underlay_interface } } }`, one `nodes` entry per cluster node
 (`hub` and every edge slug). `underlay_interface` follows the cloud: `eth0`
 on the Proxmox hub, `ens4` on a GCP edge, `eth0` on a YC edge.
 
+## Proxmox CPU model
+
+`proxmox.hub.cpu_type` and `proxmox.client.cpu_type` default to `"host"`:
+these VMs are pinned to their Proxmox node, and `qemu64` lacks CPU instructions
+that current runtime images (such as ipt-server with DuckDB) need. When
+overriding the model, choose one that exposes the instructions your workloads
+require. Changing the model updates the VM in place and causes one reboot
+through the Proxmox provider's default `reboot_after_update` behavior. Schedule
+the hub reboot as downtime and do not apply a plan that replaces the VM.
+
 ## Test client (`proxmox.client`, optional)
 
 The test client is an idle, egress-only VM on the Proxmox node: no firewall
