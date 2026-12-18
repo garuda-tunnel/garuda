@@ -7,7 +7,7 @@ for the first time.
 
 Complete all items in [prerequisites](prerequisites.md):
 
-- OpenTofu, Terragrunt, SOPS, and `garuda-tunnel` installed; `uv`, `ssh-keyscan`
+- OpenTofu, Terragrunt, SOPS, `uv`, `ssh-keyscan`
   and `flock` on the controller (the infra unit runs Ansible).
 - Cloud provider credentials configured (Proxmox VE for the hub; GCP or Yandex
   Cloud per edge, see [`infra/README.md`](../../examples/mini-site/infra/README.md) → "Edge clouds").
@@ -78,18 +78,22 @@ Expected: hub VM (Proxmox VE) and edge VMs (GCP or YC) are running, every node
 has its `mesh0` address, the hub is a k3s server and each edge a joined agent.
 DNS records are created.
 
-## Step 3: Start garuda-tunnel and copy the outputs
+## Step 3: Start tunstrap and copy the outputs
 
-Before applying `garuda/`, start `garuda-tunnel` to open an SSH tunnel to the
+Before applying `garuda/`, start [tunstrap](https://github.com/AlexMKX/tunstrap/tree/v0.0.3) to open an SSH tunnel to the
 hub and materialize its kubeconfig — the site is one cluster, so the hub's
 kubeconfig is the only one this unit reads:
 
 ```bash
-uvx garuda-tunnel start --config <your-stand-tunnel-config>
+uvx --from git+https://github.com/AlexMKX/tunstrap.git@v0.0.3 tunstrap start < tunnel-config.json > tunnel-state.json
 ```
 
-`garuda-tunnel` writes a JSON state file. Set `var.tunnel_path` in your Terragrunt
-configuration to point at this file. When it is empty the providers use an
+Provide an InputSchema JSON configuration with `daemon.materialize` set to
+`true`; see the [tunstrap README](https://github.com/AlexMKX/tunstrap/blob/v0.0.3/README.md)
+and `examples/local-stand/stand` for the input shape. Protect the input and
+output files because they can contain sensitive data. The JSON state is written
+to stdout. Set `var.tunnel_path` to the absolute output path in your tfvars or
+Terragrunt inputs. When it is empty the providers use an
 inert branch (no live API calls).
 
 Then copy the `infra/` outputs the `garuda/` unit consumes into its tfvars:

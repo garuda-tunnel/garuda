@@ -31,7 +31,7 @@ primary IP (Kubernetes endpoint validation forbids loopback IPs in
 the `kubernetes` Endpoints record, so we don't try to pin advertise to
 127.0.0.1). Operator-side kubeconfigs still use
 `https://127.0.0.1:<local-forward-port>` over the SSH local-forward
-set up by `garuda-tunnel`; the `--tls-san=127.0.0.1` invariant adds
+set up by `tunstrap`; the `--tls-san=127.0.0.1` invariant adds
 that hostname to the apiserver certificate's SAN list so the operator
 client trusts the connection. Public exposure of the API is prevented
 by the compute-host firewall, which opens only `tcp/22,80,443` and
@@ -61,7 +61,7 @@ module "host" {
 
 - No agent role (single-server only). G3 problem.
 - No HA cluster-init join. G3 problem.
-- No kubeconfig fetch. Operator-side via `garuda-tunnel`.
+- No kubeconfig fetch. Operator-side via `tunstrap`.
 - No bundled add-ons (cert-manager, cilium, …). Workload concern.
 - No public API binding. The k3s API stays unreachable from the
   internet via firewall (port `tcp/6443` is not opened by

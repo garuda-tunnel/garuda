@@ -37,6 +37,6 @@ with no pods stuck in a non-Running phase.
 ## What this root does NOT do
 
 - Does not fetch kubeconfig to the operator workstation. Use
-  `garuda-tunnel` + `ssh garuda@host cat /etc/rancher/k3s/k3s.yaml`.
+  `tunstrap` + `ssh garuda@host cat /etc/rancher/k3s/k3s.yaml`.
 - Does not join an agent or build a multi-node cluster. Single server only.
 - Does not deploy any workloads.

@@ -7,5 +7,5 @@ description: "Garuda namespace bootstrap: NADs (backbone, border), pod-reaper,
   garuda-cni first). k3s v1.36.1+ required for MAP
   (admissionregistration.k8s.io/v1 GA)."
 type: application
-version: 2.1.5 # x-release-version
+version: 2.1.6 # x-release-version
 appVersion: "0.1.0"

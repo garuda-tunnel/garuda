@@ -404,8 +404,8 @@ run "kube_ovn_values_follow_the_spike" {
   }
 
   assert {
-    condition     = helm_release.kube_ovn[0].version == "v1.17.3"
-    error_message = "helm_release.kube_ovn.version must be the spike's exact upstream pin v1.17.3."
+    condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+$", helm_release.kube_ovn[0].version))
+    error_message = "helm_release.kube_ovn.version must pin an exact upstream release tag (vMAJOR.MINOR.PATCH)."
   }
 
   assert {

@@ -13,7 +13,7 @@
 | `ipt_server` pinning not engaging                | Check `pinning_egress` is non-empty; verify client source IP routing                     |
 | Pod in CrashLoopBackOff                          | `kubectl -n garuda describe pod <pod>`; `kubectl -n garuda logs <pod> -c <container>`   |
 | Helm release stuck / rollback needed             | `helm -n garuda status <release>`; `helm -n garuda rollback <release>`                   |
-| garuda-tunnel / kubeconfig not materialized      | Re-run `uvx garuda-tunnel start`; verify `var.tunnel_path` points at the JSON output    |
+| tunstrap / kubeconfig not materialized | Re-run [tunstrap](../getting-started/first-deploy.md#step-3-start-tunstrap-and-copy-the-outputs); verify `var.tunnel_path` points at the JSON output |
 
 ## OSPF and transit routing
 

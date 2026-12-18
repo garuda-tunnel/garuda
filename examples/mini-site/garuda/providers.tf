@@ -12,8 +12,8 @@ provider "routeros" {
 # --- Hub k3s providers. ---
 # The whole site is one cluster, so every workload uses this pair.
 #
-# Fed by local.hub_kubeconfig_path from the garuda-tunnel state file (variant
-# C: garuda-tunnel materializes a fully patched kubeconfig, so a single
+# Fed by local.hub_kubeconfig_path from the tunstrap state file (variant
+# C: tunstrap materializes a fully patched kubeconfig, so a single
 # config_path is sufficient).
 #
 # Inert branch: when the path is "" (mock-state, tofu test), config_path is

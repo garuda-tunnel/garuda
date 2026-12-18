@@ -10,7 +10,7 @@
 | SOPS + age                      | Decrypt secrets in SOPS-encrypted `inputs.tfvars.yaml`            |
 | `uv`                            | Run the Ansible playbooks of the infra.k3s / infra.easytier collections controller-side |
 | `ssh-keyscan`, `flock`          | Trust-on-first-use host keys of every node (`openssh-client`, `util-linux`) |
-| `garuda-tunnel` (via `uvx`)     | Materialize the hub kubeconfig over an SSH tunnel                 |
+| [tunstrap](https://github.com/AlexMKX/tunstrap/tree/v0.0.3) (via `uvx`) | Materialize the hub kubeconfig over an SSH tunnel |
 
 `kubectl` is useful for ad-hoc cluster inspection but is not required by the
 Terraform workflow.
@@ -28,12 +28,12 @@ respective Terraform providers.
 The stand SSH public key (`infra/` `ssh_public_key_file`) is seeded on every
 VM by the compute modules and by the infra.k3s host step; the private key is
 passed by path only (`ssh_private_key_file`) and never read by Terraform. The
-key is used by `garuda-tunnel` to open the SSH tunnel and fetch the kubeconfig.
+key is used by `tunstrap` to open the SSH tunnel and fetch the kubeconfig.
 
-## garuda-tunnel and kubeconfigs
+## tunstrap and kubeconfigs
 
 The hub generates `/etc/rancher/k3s/k3s.yaml` when k3s is installed. Before
-applying the `garuda/` unit you must run `garuda-tunnel` to:
+applying the `garuda/` unit you must run `tunstrap` to:
 
 1. Open an SSH port-forward tunnel to the hub's k3s API server.
 2. Fetch and patch the kubeconfig (rewriting `server:` to the local forwarded port).
@@ -45,11 +45,12 @@ JSON file via `var.tunnel_path` and configures the `helm` and `kubernetes`
 Terraform providers accordingly.
 
 ```bash
-# Start garuda-tunnel (example; adjust to your stand's Terragrunt configuration)
-uvx garuda-tunnel start --config <stand-tunnel-config>
+# Supply an InputSchema JSON config with daemon.materialize enabled.
+uvx --from git+https://github.com/AlexMKX/tunstrap.git@v0.0.3 tunstrap start < tunnel-config.json > tunnel-state.json
 ```
 
-Leave `var.tunnel_path` empty during `tofu init` and `tofu test` runs that do not
+See [first deploy](first-deploy.md#step-3-start-tunstrap-and-copy-the-outputs)
+for the input and output details. Leave `var.tunnel_path` empty during `tofu init` and `tofu test` runs that do not
 require a live cluster; the provider blocks evaluate inertly in that mode.
 
 ## Container images

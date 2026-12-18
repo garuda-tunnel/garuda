@@ -42,7 +42,7 @@ It exports facts that `garuda/` consumes:
 
 | Output                  | Type                     | Consumer                                       |
 |-------------------------|--------------------------|------------------------------------------------|
-| `connection_data_hub`   | `connection_data` object | SSH identity for garuda-tunnel (the one cluster is reached through the hub); optional for `garuda/`, which does not read it |
+| `connection_data_hub`   | `connection_data` object | SSH identity for tunstrap (the one cluster is reached through the hub); optional for `garuda/`, which does not read it |
 | `connection_data_edges` | map of `connection_data` | Not read by `garuda/`: operator SSH into an edge node (a k3s agent) |
 | `connection_data_client`| `connection_data` object or `null` | The idle test-client VM (not a cluster node; `null` when `proxmox.client` is not set) |
 | `cloudflare_hub`        | DNS record object        | Hub FQDN: k3s API `tls-san` and the `wg-hub-ros` endpoint host |
@@ -120,7 +120,7 @@ edge is an `infra/` `edges` entry (with its `mesh_address`) plus a `garuda/`
 `wireguard/tunnel`. Scopes all cloud and RouterOS resource names so multiple
 stacks can share the same substrate. Two stacks must use different slugs.
 
-**`tunnel_path`.** Absolute path to the JSON file written by `garuda-tunnel`.
+**`tunnel_path`.** Absolute path to the JSON file written by `tunstrap`.
 The `garuda/` unit reads the hub kubeconfig path from this file via
 `local.hub_kubeconfig_path`.
 

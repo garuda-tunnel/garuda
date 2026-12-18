@@ -638,11 +638,10 @@ variable "ipt_powerdns_extra_config" {
 # --- Path to garuda-tunnel state JSON ---
 variable "tunnel_path" {
   description = <<EOT
-Absolute filesystem path to the JSON file written by the Terragrunt
-`tunnel_up_script` running `uvx ... garuda-tunnel start`. The JSON is an
+Absolute filesystem path to the JSON output of `tunstrap start`. The JSON is an
 `OutputSchema` document; the consumer reads only
 `connections[<node>].kube_targets.k3s.path` (the absolute path to the
-patched kubeconfig that garuda-tunnel materializes under its session
+patched kubeconfig that tunstrap materializes under its session
 dir when `daemon.materialize=true`).
 
 Leave empty during init / `tofu test` runs that do not need a live
@@ -650,9 +649,7 @@ tunnel state; in that mode `locals.tf` decodes a synthetic empty
 structure so the hub provider pair evaluates inertly (see providers.tf
 inert branch). One cluster: only the hub connection is read.
 
-Shape reference: https://github.com/garuda-tunnel/garuda-tunnel README,
-"Output reference" + spec
-docs/superpowers/specs/2026-05-30-garuda-tunnel-kube-targets-migration-design.md.
+OutputSchema reference: https://github.com/AlexMKX/tunstrap/blob/v0.0.3/README.md.
 EOT
   type        = string
   default     = ""

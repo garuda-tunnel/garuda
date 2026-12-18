@@ -25,7 +25,7 @@ tofu -chdir=modules/gcp_compute_host test
 ```
 
 Module tests use mock providers so they do not require cloud credentials, a live
-k3s cluster, or a running `garuda-tunnel`. They verify:
+k3s cluster, or a running `tunstrap`. They verify:
 
 - Variable validation rules (e.g. `env_slug` format, `pinning_egress` key format).
 - Output shapes (e.g. `wireguard/tunnel` emits `tunnel_name` and `kernel_ifname`).

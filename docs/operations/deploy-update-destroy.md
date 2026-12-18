@@ -4,7 +4,7 @@
 
 1. Complete [prerequisites](../getting-started/prerequisites.md).
 2. Prepare inputs (copy `inputs.tfvars.yaml.example`, fill in values).
-3. Start `garuda-tunnel` so kubeconfig paths are available for provider configuration.
+3. Start `tunstrap` so kubeconfig paths are available for provider configuration.
 4. Apply `infra/` first, then `garuda/`.
 
 ```bash
@@ -12,9 +12,10 @@ tofu -chdir=examples/mini-site/infra init
 tofu -chdir=examples/mini-site/infra plan
 tofu -chdir=examples/mini-site/infra apply
 
-# Start garuda-tunnel (adjust config path for your stand)
-uvx garuda-tunnel start --config <tunnel-config>
+# Supply an InputSchema JSON config with daemon.materialize enabled.
+uvx --from git+https://github.com/AlexMKX/tunstrap.git@v0.0.3 tunstrap start < tunnel-config.json > tunnel-state.json
 
+# Set tunnel_path to the absolute path of tunnel-state.json in garuda inputs.
 tofu -chdir=examples/mini-site/garuda init
 tofu -chdir=examples/mini-site/garuda plan
 tofu -chdir=examples/mini-site/garuda apply
@@ -117,7 +118,7 @@ one cluster.
 
 ## Post-apply health check
 
-Once `garuda-tunnel` is active and the apply succeeded, a second plan must be empty:
+Once `tunstrap` is active and the apply succeeded, a second plan must be empty:
 
 ```bash
 tofu -chdir=examples/mini-site/garuda plan -detailed-exitcode

@@ -23,7 +23,7 @@ This Terragrunt unit deploys Garuda workloads. It depends on `infra/` outputs.
 | `routeros`            | `infra/` output |
 
 `connection_data_hub` (`infra/` output) is still accepted but not read: the
-hub kubeconfig comes through `garuda-tunnel` (`tunnel_path`). It is optional
+hub kubeconfig comes through `tunstrap` (`tunnel_path`). It is optional
 (`null` by default) and will be removed in the next major release.
 
 ## Stand opt-out flags and overrides
@@ -255,21 +255,10 @@ when restoring a database. For existing installations, migrate the old database
 the [Firezone v3 migration instructions](https://github.com/garuda-tunnel/firezone/blob/v3.0.0/kube/README.md#migrating-from-2x-to-3x).
 The old host data directories are neither mounted nor deleted by this unit.
 
-This unit's Terragrunt wrapper invokes `garuda-tunnel` through `uvx` in a
-`before_hook` to open an SSH local-forward to the hub k3s apiserver
-and fetch its kubeconfig in the same SSH session (one cluster: the hub's is
-the only kubeconfig this unit reads, `connections.hub` of the tunnel state).
-The only operator prerequisite is `uv` on `$PATH`:
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-The hook pins `garuda-tunnel` to
-`git+https://github.com/garuda-tunnel/garuda-tunnel.git@main`. `uvx` caches
-the install in `~/.cache/uv/` and only re-resolves when the `main` HEAD
-moves. To freeze, replace `@main` with `@<sha>` or `@<tag>` in the
-consumer `terragrunt.hcl`.
+This unit's Terragrunt wrapper has no tunnel hook. Start
+[tunstrap](https://github.com/AlexMKX/tunstrap/tree/v0.0.3) separately and
+pass its output JSON path as `tunnel_path`; see the
+[first deploy guide](../../../docs/getting-started/first-deploy.md#step-3-start-tunstrap-and-copy-the-outputs).
 
 ## Commands
 
@@ -284,20 +273,11 @@ terragrunt apply
 terragrunt destroy
 ```
 
-The before-step that spawns `garuda-tunnel` passes
-`daemon.auto_stop_idle_seconds = 300`, so a daemon that nobody connects
-to for five minutes SIGTERMs itself. Orphan recovery is automatic —
-no manual `pkill` needed even if Terragrunt is killed mid-apply, parse-
-only commands (`output`, `hclvalidate`) leave the tunnel up, or a
-SIGINT skips the `after_hook`. Stale marker files in `$TMPDIR` are
-harmless once the daemon exits; the next invocation allocates a fresh
-`mktemp -u` name.
-
 ## Notes
 
 - The per-edge border-routers are deployed with `for_each` over the `edges` map.
 - Linux workload modules depend only on the same-host backbone module.
 - See [module execution model](../../../docs/reference/module-execution-model.md)
-  for the compute -> garuda-tunnel -> Helm/k3s workload chain.
+  for the compute -> tunstrap -> Helm/k3s workload chain.
 - See [routing policy reference](../../../docs/reference/routing-policy.md)
   for `routes` and `pinning_egress` schemas.

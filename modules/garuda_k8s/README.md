@@ -53,7 +53,7 @@ address that is also a pod or service CIDR is never what a site wants).
 ## Kube-OVN mode
 
 With `kube_ovn` set, the module installs [Kube-OVN](https://github.com/kubeovn/kube-ovn)
-v1.17.3 as the primary CNI before garuda-cni, so all nodes of a site form one
+as the primary CNI before garuda-cni, so all nodes of a site form one
 k3s cluster over the host mesh instead of one cluster per node. `master_node`
 is the k3s node name of the hub, `master_node_ip` its mesh address (Kube-OVN
 `MASTER_NODES`), `iface` the mesh interface the Geneve tunnels run on
@@ -264,5 +264,5 @@ metadata:
 - No workload pods. See `modules/wireguard/kube` for the WireGuard endpoint.
 - No CNI binaries beyond the Multus shim. On a node the host CNI binaries come from the primary CNI, never from this module: in Kube-OVN mode the kube-ovn chart's `install-cni` container (DaemonSet `kube-ovn-cni`) writes `kube-ovn` and its bundled plugins (loopback, portmap, macvlan, ipvlan) to `/opt/cni/bin`; in bridge mode k3s ships `bridge`, `host-local`, `portmap` and flannel in `/var/lib/rancher/k3s/data/cni`. The `border` NAD (and `backbone` in bridge mode) uses only that k3s-shipped `bridge`/`host-local` pair. What this module does install on the node is the Multus thick shim: the garuda-cni chart's `install-multus-binary` init container copies it into `cniPaths.shimHostDir` (the k3s dir, `/opt/cni/bin` in Kube-OVN mode), and the in-cluster Multus DaemonSet runs it. `modules/k3s_cloud_init` installs k3s only (plus the cni-reload unit), no CNI binaries.
 - No `hostNetwork` for Garuda workload pods. The Multus CNI DaemonSet installed when `install_cni = true` does use `hostNetwork` because that is how the CNI plugin binary is delivered to the kubelet; that exception is scoped to `kube-system` CNI installation, not application workloads.
-- No kubeconfig fetch. Consumers fetch `/etc/rancher/k3s/k3s.yaml` over SSH and rewrite the apiserver `server:` URL to a local SSH forward — see the consumer Terragrunt unit's `before_hook` (the `examples/mini-site/garuda` consumer uses `garuda-tunnel` for this).
+- No kubeconfig fetch. Consumers can use [tunstrap](https://github.com/AlexMKX/tunstrap/tree/v0.0.3) to fetch `/etc/rancher/k3s/k3s.yaml` over SSH and rewrite the apiserver `server:` URL to a local SSH forward.
 - No cluster-init / multi-node clustering. The module joins nodes to nothing: in Kube-OVN mode the cluster over the host mesh already exists (mini-site: `examples/mini-site/infra` builds it through the infra.k3s collection), in bridge mode each node is its own single-node k3s server.

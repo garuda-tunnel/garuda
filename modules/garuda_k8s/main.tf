@@ -217,7 +217,7 @@ resource "helm_release" "kube_ovn" {
   create_namespace = false
   repository       = "https://kubeovn.github.io/kube-ovn/"
   chart            = "kube-ovn"
-  version          = "v1.17.3"
+  version          = "v1.17.4"
   wait             = true
   timeout          = 900
 

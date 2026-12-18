@@ -151,7 +151,7 @@ locals {
   }
 
   # --- Tunnel state -> the hub's materialized kubeconfig path ---
-  # garuda-tunnel runs `kube_targets` with `daemon.materialize=true`
+  # tunstrap runs `kube_targets` with `daemon.materialize=true`
   # and writes one patched kubeconfig per node-target to
   # <session_dir>/tunnel-data/<node>-<target>. The path is reported in
   # connections[node].kube_targets.k3s.path. Consumer reads only the
@@ -159,9 +159,7 @@ locals {
   # materialized file. One cluster: every kubectl goes to the hub, so only
   # connections.hub is read.
   #
-  # Output shape: see https://github.com/garuda-tunnel/garuda-tunnel README
-  # "Output reference" + design spec docs/superpowers/specs/
-  # 2026-05-30-garuda-tunnel-kube-targets-migration-design.md.
+  # OutputSchema: https://github.com/AlexMKX/tunstrap/blob/v0.0.3/README.md
   #
   # Empty branches: var.tunnel_path == "" (tofu test) or the JSON has
   # no connections entry (mock-state, host == 0.0.0.0). Both produce

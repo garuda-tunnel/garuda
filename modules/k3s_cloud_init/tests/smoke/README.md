@@ -13,7 +13,7 @@ Ansible smoke playbook for the k3s validation roots
 
 The playbook runs `kubectl` locally on each VM using the in-VM
 kubeconfig at `/etc/rancher/k3s/k3s.yaml`. It does not open
-`garuda-tunnel` and does not invoke `kubectl` from the operator
+`tunstrap` and does not invoke `kubectl` from the operator
 workstation. Operator-side connection is a separate, manual step.
 
 ## Usage

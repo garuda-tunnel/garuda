@@ -13,7 +13,7 @@ compute module (yc_compute_host / gcp_compute_host / proxmox)
   -> infra.k3s.host + infra.easytier.mesh (ansible-role runner: the host mesh)
   -> infra.k3s.k3s (hub = initial server, edges = agents: one cluster)
   -> outputs connection_data_* and mesh
-  -> garuda-tunnel (SSH tunnel + kubeconfig fetch + server: rewrite)
+  -> tunstrap (SSH tunnel + kubeconfig fetch + server: rewrite)
   -> patched kubeconfig at local path
   -> garuda/ providers.tf (helm.hub + kubernetes.hub)
   -> workload module (firezone/kube, ipt_server/kube, border_router, ...)
@@ -37,7 +37,7 @@ address. mini-site no longer installs k3s through cloud-init
 (`modules/k3s_cloud_init` remains available for that): its compute modules get
 no `user_data_parts` at all, k3s comes from the collection.
 
-**`garuda-tunnel`** (external tool, run before `tofu apply`) opens an SSH
+**`tunstrap`** (external tool, run before `tofu apply`) opens an SSH
 tunnel to the hub, fetches `/etc/rancher/k3s/k3s.yaml`, rewrites `server:` to
 the local forwarded port, and materializes the patched kubeconfig at a local
 path. It writes a JSON state file (`OutputSchema`) that the `garuda/` unit
@@ -119,4 +119,4 @@ component module's `variables.tf`.
 
 - [connection_data contract](connection-data.md)
 - [Architecture — planes and node roles](../concepts/architecture.md)
-- [Prerequisites — garuda-tunnel](../getting-started/prerequisites.md#garuda-tunnel-and-kubeconfigs)
+- [Prerequisites — tunstrap](../getting-started/prerequisites.md#tunstrap-and-kubeconfigs)
