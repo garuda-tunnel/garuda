@@ -146,6 +146,10 @@ rebuild, not an apply**: a k3s node cannot be switched from flannel to Kube-OVN
 in place, so build a new site and move the data (Firezone: the
 [CNPG migration runbook](https://github.com/garuda-tunnel/firezone/blob/main/docs/operations/operator-runbook-cnpg-migration.md)).
 
+During migration, set `hub_ros.ospf_in_filter_chain` to a pre-created RouterOS
+chain with a rule such as `set distance 130; accept` so the new OSPF instance
+does not compete with the existing route; remove the setting at cutover.
+
 `examples/mini-site/infra`:
 
 - **New required input `host_mesh`** (`hub_mesh_address`, `subnet`,

@@ -85,7 +85,7 @@ module "wireguard_tunnel_hub_ros" {
 module "wireguard_routeros_hub_ros" {
   count = var.routeros_enabled ? 1 : 0
   # renovate: datasource=gitlab-tags depName=garuda/wireguard
-  source = "git::${var.sources_prefix}/wireguard.git//routeros?ref=v2.0.2"
+  source = "git::${var.sources_prefix}/wireguard.git//routeros?ref=v4.1.0"
 
   hostname       = var.routeros.hostname
   self           = module.wireguard_tunnel_hub_ros[0].peers["edge"]
@@ -95,8 +95,9 @@ module "wireguard_routeros_hub_ros" {
   interface_list = "LAN"
   mtu_policy     = local.mtu_policy
 
-  ospf_router_id = split("/", var.hub_ros.routeros_cidr)[0]
-  ospf_area      = "0.0.0.0"
+  ospf_router_id       = split("/", var.hub_ros.routeros_cidr)[0]
+  ospf_area            = "0.0.0.0"
+  ospf_in_filter_chain = var.hub_ros.ospf_in_filter_chain
 }
 
 # Default route into the hub-ros bypass routing table. Without this route,

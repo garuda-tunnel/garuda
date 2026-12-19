@@ -269,6 +269,27 @@ run "service_lb_only_on_the_hub_node" {
   }
 }
 
+# The child's output reads the OSPF instance, so this checks the full wiring.
+run "ospf_filter_passthrough" {
+  command = plan
+
+  variables {
+    routeros_enabled = true
+    hub_ros = {
+      hub_cidr             = "192.0.2.161/28"
+      routeros_cidr        = "192.0.2.162/28"
+      listen_port          = 51822
+      ospf_router_id_hub   = "198.51.100.21"
+      ospf_in_filter_chain = "migration-pref"
+    }
+  }
+
+  assert {
+    condition     = module.wireguard_routeros_hub_ros[0].ospf_in_filter_chain == "migration-pref"
+    error_message = "The hub-ros OSPF instance must receive the requested filter chain."
+  }
+}
+
 # Validates: backbone guests override the rendered 5/15 timers via their single
 # Tier 2 ConfigMap, preserving host-LAN snippets in that same map.
 # Code: locals.tf::backbone_guests, guest_frr; main.tf::garuda_guest_*.
@@ -281,6 +302,11 @@ run "backbone_timers" {
 
   variables {
     routeros_enabled = true
+  }
+
+  assert {
+    condition     = module.wireguard_routeros_hub_ros[0].ospf_in_filter_chain == null
+    error_message = "Without a configured filter the OSPF instance must have no input filter chain."
   }
 
   assert {

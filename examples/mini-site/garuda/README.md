@@ -33,6 +33,7 @@ Defaults reproduce the cloud plan. A local stand can turn pieces off:
 | Input | Default | Effect |
 |---|---|---|
 | `routeros_enabled` | `true` | `false` drops the hub-ros tunnel, RouterOS NAT/route; `routeros*`, `hub_ros` and `routeros_lan_gateway` may then be null. Use only for stands without RouterOS objects in state. |
+| `hub_ros.ospf_in_filter_chain` | `null` | Optional name of a pre-created RouterOS input filter chain for the hub-ros OSPF instance. |
 | `firezone_oidc_enabled` | `true` | `false` configures no OIDC provider; the Google client id/secret may be null. |
 | `firezone_fqdn` | `null` | DNS name the Firezone portal is served on instead of the hub FQDN (`hub_fqdn_prefix.base_domain`): Firezone `EXTERNAL_URL`/HTTPRoute host and the platform Gateway listener, whose cert-manager Certificate is issued for it. Pass the same value to `infra/`, which creates the CNAME to the hub record. WireGuard clients dial this name (it is the host of Firezone's client `Endpoint`). See "Firezone portal name" below. |
 | `ipt_route_groups` | `null` | List of `{ egress = [edge key or "border"], rules = [...] }` replacing the built-in routing; effective roles are exposed as output `ipt_route_groups_egress`. |

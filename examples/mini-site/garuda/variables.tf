@@ -273,12 +273,15 @@ variable "hub_ros" {
     WireGuard tunnel parameters for the RouterOS <-> hub tunnel. Required when
     routeros_enabled. listen_port must differ from infra_mesh.port: the
     tunnel's hostPort is opened on the hub node (checked by the mesh precondition).
+    ospf_in_filter_chain optionally names a pre-created RouterOS inbound filter
+    chain to raise the new instance's route distance during migration.
   EOT
   type = object({
-    hub_cidr           = string
-    routeros_cidr      = string
-    listen_port        = number
-    ospf_router_id_hub = string
+    hub_cidr             = string
+    routeros_cidr        = string
+    listen_port          = number
+    ospf_router_id_hub   = string
+    ospf_in_filter_chain = optional(string)
   })
   default  = null
   nullable = true
