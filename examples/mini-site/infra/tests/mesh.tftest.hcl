@@ -424,8 +424,18 @@ run "host_step_firewall_trusts_mesh" {
   }
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.sysctls == { "net.ipv4.ip_forward" = "1" }])
+    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.sysctls["net.ipv4.ip_forward"] == "1"])
     error_message = "every node must get net.ipv4.ip_forward = 1 (the mesh carries cluster traffic)"
+  }
+
+  # Regression: EasyTier's default socket receive buffer overflows under bursts.
+  assert {
+    condition = toset(keys(output.test_k3s_host_vars)) == toset(keys(output.mesh.nodes)) && alltrue([
+      for name, v in output.test_k3s_host_vars :
+      lookup(v.sysctls, "net.core.rmem_default", "") == "4194304" &&
+      lookup(v.sysctls, "net.core.wmem_default", "") == "4194304"
+    ])
+    error_message = "every mesh node must receive the EasyTier socket buffer defaults before startup"
   }
 
   assert {

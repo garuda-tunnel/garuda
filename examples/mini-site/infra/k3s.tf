@@ -81,7 +81,12 @@ locals {
     node_trusted_cidrs = [var.host_mesh.subnet]
     api_trusted_cidrs  = var.api_trusted_cidrs
     # The mesh interface forwards cluster traffic between the nodes.
-    sysctls = { "net.ipv4.ip_forward" = "1" }
+    sysctls = {
+      "net.ipv4.ip_forward" = "1"
+      # EasyTier does not set SO_RCVBUF: creation-time 208 KiB buffers overflow under bursts.
+      "net.core.rmem_default" = "4194304"
+      "net.core.wmem_default" = "4194304"
+    }
   }
   k3s_host_vars = {
     for name, node in local.k3s_nodes : name => merge(local.k3s_host_common, {

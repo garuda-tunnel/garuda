@@ -44,6 +44,10 @@ clusters are two terraform roots.
   addresses (the hub's Proxmox address, the edges' public IPv4 — whatever
   their cloud), so every node sees every other one and EasyTier relays through
   a third node when a direct path is down.
+  The host step sets 4 MiB default socket buffers before EasyTier starts.
+  On existing sites, restart `easytier` once per node after applying this
+  change if its sockets were created before the defaults were raised; schedule
+  that restart with the operator because it interrupts mesh traffic.
 - Install k3s in two steps: `module.k3s_hub["hub"]` (`initial` server,
   `readiness = "registered"` — no CNI yet) then `module.k3s_agent[<edge>]` per
   edge (`agent`, `head = "hub"`, joining the hub's mesh address). The split
