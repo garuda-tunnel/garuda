@@ -49,17 +49,16 @@ k3s_version       = "v1.33.0+k3s1"
 cluster_cidrs     = ["10.42.0.0/16", "10.43.0.0/16"]
 api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 
-# The EasyTier host mesh the one k3s cluster runs on (hub = k3s server, edges =
-# agents). Mesh addresses are explicit: one per node inside subnet, never
-# derived, so adding or removing an edge never shifts another node's address.
-# interface (mesh0), mtu (1380) and port (11010) default to the stand's values.
-# network_secret_file is an absolute controller path to the mesh secret (at
-# least 16 printable ASCII characters, no whitespace): read by the collection
-# on the controller only, never by tofu — keep it outside VCS, umask 077.
+# The WireGuard + OSPF host mesh the one k3s cluster runs on (hub = k3s
+# server, edges = agents). Mesh addresses are explicit: one per node inside
+# subnet, never derived, so adding or removing an edge never shifts another
+# node's address. interface (mesh0), mtu (1380) and wg_base_port (52000) have
+# defaults. key_dir is a stable absolute controller directory the mesh keys
+# are written to (0600) from state, outside VCS and the terragrunt cache.
 host_mesh = {
-  hub_mesh_address    = "10.200.0.10"
-  subnet              = "10.200.0.0/24"
-  network_secret_file = "/home/operator/.garuda-stand/mesh/secret"
+  hub_mesh_address = "10.200.0.10"
+  subnet           = "10.200.0.0/24"
+  key_dir          = "/home/operator/.garuda-stand/mesh"
 }
 
 # GCP edges boot Ubuntu 26.04 LTS (k3s-bootstrap preflight asserts 26.04).

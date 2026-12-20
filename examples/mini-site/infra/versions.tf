@@ -33,5 +33,13 @@ terraform {
       source  = "hashicorp/local"
       version = ">= 2.5.3"
     }
+    wireguard = {
+      source  = "OJFord/wireguard"
+      version = ">= 0.4.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.6.0"
+    }
   }
 }

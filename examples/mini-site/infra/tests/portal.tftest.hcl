@@ -23,6 +23,8 @@ mock_provider "cloudflare" {
 mock_provider "routeros" {}
 mock_provider "tls" {}
 mock_provider "local" {}
+mock_provider "random" {}
+mock_provider "wireguard" {}
 
 variables {
   env_slug = "mini-site"
@@ -59,9 +61,9 @@ variables {
   api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 
   host_mesh = {
-    hub_mesh_address    = "10.200.0.10"
-    subnet              = "10.200.0.0/24"
-    network_secret_file = "/tmp/mini-site-tests-mesh/secret"
+    hub_mesh_address = "10.200.0.10"
+    subnet           = "10.200.0.0/24"
+    key_dir          = "/tmp/mini-site-tests-mesh"
   }
 
   gcp = {

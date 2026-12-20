@@ -2,7 +2,8 @@
 
 This guide shows how to add a new Linux egress to an existing mini-site deployment
 by extending the `edges` map. The edge joins the hub's k3s cluster as an agent
-over the host mesh; there is no WireGuard tunnel between the hub and an edge.
+over the WireGuard + OSPF host mesh; there is no garuda tunnel module between
+the hub and an edge.
 See the [reference topology](../getting-started/reference-topology.md) for the
 one-cluster layout.
 
@@ -43,9 +44,9 @@ edges = {
   unique and differ from `host_mesh.hub_mesh_address` (validated). Addresses are
   explicit inputs so that adding or removing an edge never shifts another
   node's address.
-- The key is the node's **k3s node name**: a DNS-1123 label of at most 39
-  characters (the garuda unit's Helm release `border-router-<key>` must stay
-  within 53). `hub` and `client` are reserved.
+- The key is the node's **k3s node name** and matches `^[a-z][a-z0-9]{0,11}$`
+  (the node's host mesh link is `wg-<key>`, at most 15 characters). `hub` and
+  `client` are reserved.
 - `cloud = "yc"` builds the edge on Yandex Cloud instead of GCP and needs the
   `yc` object (`zone`, `subnet_id`, `cores`, `memory_gb`); GCP edges need
   `machine_type`, `region` and `zone`.

@@ -2,7 +2,7 @@
 
 The `examples/mini-site/` directory inside this repository is the canonical
 sanitized reference topology. It demonstrates a three-node Garuda deployment —
-**one k3s cluster** whose nodes are joined over an EasyTier host mesh:
+**one k3s cluster** whose nodes are joined over a WireGuard + OSPF host mesh:
 
 | Node       | Role          | Responsibilities                                                          |
 |------------|---------------|---------------------------------------------------------------------------|
@@ -30,7 +30,7 @@ examples/mini-site/
 
 The `infra/` unit provisions cloud compute, DNS records, the host mesh and
 k3s, composed as on the local stand (`examples/local-stand/infra`): per node
-`infra.k3s.host` → `infra.easytier.mesh` → `infra.k3s.k3s` through the
+`infra.k3s.host` → `infra.wgmesh.mesh` → `infra.k3s.k3s` through the
 ansible-role `v1.0.1` runner (controller-side Ansible over SSH), the hub first
 as the `initial` server, then every edge as an `agent` joining the hub's mesh
 address. Host keys are trust-on-first-use — a per-host `terraform_data` runs
@@ -107,11 +107,11 @@ fails the plan when they disagree: `hub_node_ip == infra_mesh.hub_ip`,
 and `nodes[hub_node].address == hub_node_ip` — `hub_node` is the mesh node
 that owns `hub_node_ip`, so the node pins and Kube-OVN's `MASTER_NODES` land on
 the same host. The hub is not an edge (`hub_node` is no key of `edges`), and with
-RouterOS enabled `hub_ros.listen_port != infra_mesh.port`.
+RouterOS enabled `hub_ros.listen_port` outside `infra_mesh.wg_port_block`.
 
 **`edges` map.** Each key is one edge and **must be that node's k3s node name**
-(DNS-1123 label, at most 39 characters so `border-router-<key>` fits Helm's
-release-name limit): it becomes `nodeSelector kubernetes.io/hostname=<key>` for
+(`^[a-z][a-z0-9]{0,11}$`: the node's host mesh link is `wg-<key>`, and an
+interface name has at most 15 characters): it becomes `nodeSelector kubernetes.io/hostname=<key>` for
 the edge's border-router. An entry carries only `ospf_router_id_peer`. Adding an
 edge is an `infra/` `edges` entry (with its `mesh_address`) plus a `garuda/`
 `edges` entry — no provider aliases or module blocks to add.

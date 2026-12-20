@@ -31,8 +31,9 @@ Replace every placeholder value. In `infra/`:
   that wants one — a production site leaves it out.
 - `ssh_public_key_file`, `ssh_private_key_file`, `known_hosts_file` — absolute
   paths; `known_hosts_file` is appended by the infra unit's `ssh-keyscan`.
-- `host_mesh` — `hub_mesh_address`, `subnet` and `network_secret_file` (an
-  absolute controller path to the mesh secret; tofu never reads it).
+- `host_mesh` — `hub_mesh_address`, `subnet` and `key_dir` (a stable absolute
+  controller directory the mesh keys are written to from state; the keys live
+  in the state, so encrypt it).
 - `edges` — one entry per edge with `mesh_address` (inside `host_mesh.subnet`,
   unique) and its cloud's sizing: `machine_type`/`region`/`zone` for GCP, or
   `cloud = "yc"` with a `yc = { zone, subnet_id, cores, memory_gb }` object.
@@ -61,9 +62,9 @@ Use SOPS encryption for production inputs.
 
 ## Step 2: Apply infra
 
-The `infra/` unit provisions compute VMs, the EasyTier host mesh, DNS records,
-and one k3s cluster (hub = server, edges = agents) through the infra.k3s and
-infra.easytier collections:
+The `infra/` unit provisions compute VMs, the WireGuard + OSPF host mesh, DNS
+records, and one k3s cluster (hub = server, edges = agents) through the
+infra.k3s and infra.wgmesh collections:
 
 ```bash
 export ANSIBLE_SSH_ARGS="-o UserKnownHostsFile=$(pwd)/known_hosts"  # absolute path
@@ -109,7 +110,7 @@ tofu -chdir=examples/mini-site/infra output -json mesh
 `mesh_interface` is `mesh.interface`, `pod_mtu <= mesh.mtu - 100`, every
 `edges` key is a key of `mesh.nodes`, and `hub_node` is the mesh node whose
 `address` is `hub_node_ip` (`mesh.nodes[hub_node].address`). With RouterOS
-enabled, `hub_ros.listen_port` must differ from `mesh.port`. A mismatch fails
+enabled, `hub_ros.listen_port` must be outside `mesh.wg_port_block`. A mismatch fails
 the `garuda/` plan.
 
 ## Step 4: Apply garuda

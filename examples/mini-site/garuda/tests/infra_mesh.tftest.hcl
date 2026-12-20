@@ -55,11 +55,11 @@ variables {
 
   # infra output "mesh" for a hub at 10.200.0.10 on mesh0 (mtu 1380) with two agents.
   infra_mesh = {
-    interface = "mesh0"
-    mtu       = 1380
-    port      = 11010
-    subnet    = "10.200.0.0/24"
-    hub_ip    = "10.200.0.10"
+    interface     = "mesh0"
+    mtu           = 1380
+    wg_port_block = [52000, 52255]
+    subnet        = "10.200.0.0/24"
+    hub_ip        = "10.200.0.10"
     nodes = {
       hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
       pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
@@ -114,11 +114,11 @@ run "mesh_hub_ip_mismatch" {
 
   variables {
     infra_mesh = {
-      interface = "mesh0"
-      mtu       = 1380
-      port      = 11010
-      subnet    = "10.200.0.0/24"
-      hub_ip    = "10.200.0.20"
+      interface     = "mesh0"
+      mtu           = 1380
+      wg_port_block = [52000, 52255]
+      subnet        = "10.200.0.0/24"
+      hub_ip        = "10.200.0.20"
       nodes = {
         hub = { address = "10.200.0.20", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
         pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
@@ -141,11 +141,11 @@ run "mesh_mtu_too_small" {
   variables {
     one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
     infra_mesh = {
-      interface = "mesh0"
-      mtu       = 1379
-      port      = 11010
-      subnet    = "10.200.0.0/24"
-      hub_ip    = "10.200.0.10"
+      interface     = "mesh0"
+      mtu           = 1379
+      wg_port_block = [52000, 52255]
+      subnet        = "10.200.0.0/24"
+      hub_ip        = "10.200.0.10"
       nodes = {
         hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
         pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
@@ -193,14 +193,14 @@ run "mesh_hub_is_not_an_edge" {
   expect_failures = [terraform_data.mesh_check]
 }
 
-# Validates: the hub-ros WireGuard hostPort on the hub node must not be the
-#   EasyTier mesh port: the hostPort DNAT would take the mesh's UDP packets
-#   on the node every agent joins through, splitting the cluster.
+# Validates: the hub-ros WireGuard hostPort on the hub node must be outside
+#   the host mesh port block: the hostPort DNAT would take a mesh link's UDP
+#   packets on the node every agent joins through.
 # Code: main.tf::terraform_data.mesh_check
 # Assertion: Plan fails on the mesh precondition when routeros is enabled and
-#   hub_ros.listen_port equals infra_mesh.port; a port off the mesh plans.
-# Method: hub_ros.listen_port = 11010 (the fixture mesh port).
-run "mesh_hub_ros_listen_port_is_not_the_mesh_port" {
+#   hub_ros.listen_port is inside wg_port_block; a port off the block plans.
+# Method: block 52000-52255, hub_ros.listen_port = 52013.
+run "hub_ros_port_outside_the_mesh_block" {
   command = plan
 
   variables {
@@ -208,19 +208,18 @@ run "mesh_hub_ros_listen_port_is_not_the_mesh_port" {
     routeros             = { hostname = "routeros-example", management_host = "203.0.113.1", user = "admin", uplink_interface = "ether1" }
     routeros_password    = "admin"
     routeros_lan_gateway = "203.0.113.1"
-    hub_ros              = { hub_cidr = "192.0.2.161/28", routeros_cidr = "192.0.2.162/28", listen_port = 11010, ospf_router_id_hub = "198.51.100.21" }
+    hub_ros              = { hub_cidr = "192.0.2.161/28", routeros_cidr = "192.0.2.162/28", listen_port = 52013, ospf_router_id_hub = "198.51.100.21" }
   }
 
   expect_failures = [terraform_data.mesh_check]
 }
 
-# Validates: with RouterOS enabled and the hub-ros port off the mesh port, the
+# Validates: with RouterOS enabled and the hub-ros port off the block, the
 #   precondition passes (the port check is not an unconditional rejection).
 # Code: main.tf::terraform_data.mesh_check
 # Assertion: the plan succeeds and the hub-ros tunnel listens on the given port.
-# Method: listen_port = 51822 (the wireguard//kube module still refuses 51820
-#   and 51821 on its own).
-run "mesh_hub_ros_listen_port_off_the_mesh_port" {
+# Method: listen_port = 52300, past the block.
+run "hub_ros_port_off_the_mesh_block" {
   command = plan
 
   variables {
@@ -228,13 +227,40 @@ run "mesh_hub_ros_listen_port_off_the_mesh_port" {
     routeros             = { hostname = "routeros-example", management_host = "203.0.113.1", user = "admin", uplink_interface = "ether1" }
     routeros_password    = "admin"
     routeros_lan_gateway = "203.0.113.1"
-    hub_ros              = { hub_cidr = "192.0.2.161/28", routeros_cidr = "192.0.2.162/28", listen_port = 51822, ospf_router_id_hub = "198.51.100.21" }
+    hub_ros              = { hub_cidr = "192.0.2.161/28", routeros_cidr = "192.0.2.162/28", listen_port = 52300, ospf_router_id_hub = "198.51.100.21" }
   }
 
   assert {
-    condition     = module.wireguard_tunnel_hub_ros[0].peers["core"].listen_port == 51822
-    error_message = "a hub-ros port off the mesh port must plan with that port"
+    condition     = module.wireguard_tunnel_hub_ros[0].peers["core"].listen_port == 52300
+    error_message = "a hub-ros port off the mesh block must plan with that port"
   }
+}
+
+# Validates: Firezone's WireGuard hostPort (51620, passed explicitly) must be
+#   outside the host mesh port block; the garuda unit re-checks what infra
+#   already refuses, because infra_mesh is a static copy of its output.
+# Code: main.tf::terraform_data.mesh_check, locals.tf::firezone_listen_port
+# Assertion: Plan fails on the mesh precondition with RouterOS disabled and
+#   wg_port_block = [51609, 51864].
+run "firezone_port_outside_the_mesh_block" {
+  command = plan
+
+  variables {
+    infra_mesh = {
+      interface     = "mesh0"
+      mtu           = 1380
+      wg_port_block = [51609, 51864]
+      subnet        = "10.200.0.0/24"
+      hub_ip        = "10.200.0.10"
+      nodes = {
+        hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
+        pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
+        de  = { address = "10.200.0.12", underlay_ip = "192.0.2.3", underlay_interface = "ens4" }
+      }
+    }
+  }
+
+  expect_failures = [terraform_data.mesh_check]
 }
 
 # Validates: every edge's border-router is pinned to node <edge key>; that node
@@ -247,11 +273,11 @@ run "mesh_missing_edge" {
 
   variables {
     infra_mesh = {
-      interface = "mesh0"
-      mtu       = 1380
-      port      = 11010
-      subnet    = "10.200.0.0/24"
-      hub_ip    = "10.200.0.10"
+      interface     = "mesh0"
+      mtu           = 1380
+      wg_port_block = [52000, 52255]
+      subnet        = "10.200.0.0/24"
+      hub_ip        = "10.200.0.10"
       nodes = {
         hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
         pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }

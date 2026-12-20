@@ -1,21 +1,17 @@
 # The host mesh and the one k3s cluster on top of it, composed as in
 # examples/local-stand/infra/main.tf: per node infra.k3s.host (k3s.tf) ->
-# infra.easytier.mesh -> infra.k3s.k3s, the hub first (initial server), then
+# infra.wgmesh.mesh -> infra.k3s.k3s, the hub first (initial server), then
 # every edge as an agent joining the hub's mesh address.
 #
-# Differences from the stand: the mesh peers are the nodes' PUBLIC addresses
-# (the Proxmox hub address and the cloud edge public IPv4), and the mesh secret
-# is a controller path (var.host_mesh.network_secret_file) read by the
-# collection only.
+# Differences from the stand: the link endpoints are the nodes' PUBLIC
+# addresses (the Proxmox hub address and the cloud edge public IPv4).
 
 locals {
-  # renovate: datasource=gitlab-tags depName=garuda/easytier
-  easytier_collection = { source = "git+${var.sources_prefix}/easytier.git", ref = "v1.0.0" }
+  # renovate: datasource=gitlab-tags depName=garuda/wgmesh
+  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.0.2" }
 
-  # Underlay interface each node reaches its peers on, by cloud: the only NIC
-  # of the Proxmox VM (eth0, seen on a live hub), of the GCP instance (ens4)
-  # and of the YC VM (eth0). A wrong name is silent: the mesh guard then drops
-  # inbound mesh traffic on the real NIC.
+  # The only NIC of the Proxmox VM (eth0, seen on a live hub), of the GCP
+  # instance (ens4) and of the YC VM (eth0): the address the node is reached on.
   underlay_interface = { hub = "eth0", gcp = "ens4", yc = "eth0" }
 
   # Every mesh node: its mesh address (the k3s node IP), the public address it
@@ -39,37 +35,53 @@ locals {
     },
   )
 
-  # Peers of a node: the public (underlay) addresses of every other node, never
-  # its own (the collection refuses that). EasyTier relays through any peer.
-  mesh_peers = {
-    for name, node in local.mesh_nodes :
-    name => [for other, n in local.mesh_nodes : n.underlay_ip if other != name]
+  # One WireGuard link per node pair. On node A the link to B listens on
+  # wg_base_port + last octet of B, and A reaches B at B's port for A: adding
+  # a node never changes an existing link.
+  # From the address inputs alone: the edge firewalls (gcp.tf, yc.tf) need the
+  # ports before the edges' public addresses exist.
+  mesh_port = {
+    for name, address in merge(
+      { hub = var.host_mesh.hub_mesh_address },
+      { for k, e in var.edges : k => e.mesh_address },
+    ) : name => var.host_mesh.wg_base_port + tonumber(split(".", address)[3])
+  }
+  mesh_links = {
+    for name, node in local.mesh_nodes : name => [
+      for other, n in local.mesh_nodes : {
+        peer            = other
+        peer_address    = n.address
+        peer_public_key = wireguard_asymmetric_key.mesh[other].public_key
+        listen_port     = local.mesh_port[other]
+        endpoint        = "${n.underlay_ip}:${local.mesh_port[name]}"
+      } if other != name
+    ]
   }
 
   # The mesh facts mini-site/garuda and the e2e suite consume (output "mesh").
   mesh = {
-    interface = var.host_mesh.interface
-    mtu       = var.host_mesh.mtu
-    port      = var.host_mesh.port
-    subnet    = var.host_mesh.subnet
-    hub_ip    = var.host_mesh.hub_mesh_address
-    nodes     = local.mesh_nodes
+    interface     = var.host_mesh.interface
+    mtu           = var.host_mesh.mtu
+    wg_port_block = [var.host_mesh.wg_base_port, var.host_mesh.wg_base_port + 255]
+    subnet        = var.host_mesh.subnet
+    hub_ip        = var.host_mesh.hub_mesh_address
+    nodes         = local.mesh_nodes
   }
 
   # What a cloud edge accepts from the internet (gcp.tf, yc.tf): SSH (the
   # operator and the controller's bootstrap, mesh and k3s steps dial the public
-  # IP), the EasyTier listener on the mesh port over both protocols the
-  # collection listens on (infra.easytier.mesh: udp:// and tcp://0.0.0.0:<port>;
-  # peers dial udp), and ICMP (PMTU discovery, diagnostics). Nothing else is
-  # served on an edge's public IP: the portal, Firezone's WireGuard and the
-  # ServiceLB pods run on the hub (mini-site/garuda), the edge border-routers
-  # only egress. Protocols in the YC SG enum form; the GCP module lower-cases.
-  edge_ingress_ports = [
-    { protocol = "TCP", port = 22, description = "ssh" },
-    { protocol = "UDP", port = var.host_mesh.port, description = "easytier-mesh" },
-    { protocol = "TCP", port = var.host_mesh.port, description = "easytier-mesh" },
-    { protocol = "ICMP", description = "pmtu" },
-  ]
+  # IP), the edge's WireGuard port for every other node, and ICMP (PMTU
+  # discovery, diagnostics). Nothing else is served on an edge's public IP:
+  # the portal, Firezone's WireGuard and the ServiceLB pods run on the hub
+  # (mini-site/garuda), the edge border-routers only egress. Protocols in the
+  # YC SG enum form; the GCP module lower-cases.
+  edge_ingress_ports = {
+    for name in keys(var.edges) : name => concat(
+      [{ protocol = "TCP", port = 22, description = "ssh" }],
+      [for other, port in local.mesh_port : { protocol = "UDP", port = port, description = "wg-${other}" } if other != name],
+      [{ protocol = "ICMP", description = "pmtu" }],
+    )
+  }
 
   # k3s flags as k3s config keys. Workload pods set these sysctls in their
   # netns; kubelet treats them as unsafe unless allow-listed.
@@ -98,31 +110,60 @@ locals {
   }
 }
 
-# The host mesh: every node gets mesh0 with its mesh address before k3s (the
-# collection orders k3s.service and k3s-agent.service after easytier.service).
-module "easytier" {
+# Keys live in state (the site repo encrypts it) and reach the collection as
+# controller files under key_dir: inputs carry paths, never keys.
+resource "wireguard_asymmetric_key" "mesh" {
+  for_each = local.mesh_nodes
+}
+
+# 16 characters: the longest key FRR accepts for OSPF MD5.
+resource "random_password" "ospf" {
+  length  = 16
+  special = false
+}
+
+resource "local_sensitive_file" "mesh_key" {
+  for_each             = local.mesh_nodes
+  filename             = "${abspath(pathexpand(var.host_mesh.key_dir))}/${each.key}.key"
+  content              = wireguard_asymmetric_key.mesh[each.key].private_key
+  file_permission      = "0600"
+  directory_permission = "0700"
+}
+
+resource "local_sensitive_file" "ospf_key" {
+  filename             = "${abspath(pathexpand(var.host_mesh.key_dir))}/ospf.key"
+  content              = random_password.ospf.result
+  file_permission      = "0600"
+  directory_permission = "0700"
+}
+
+# The host mesh: every node gets mesh0 and its links before k3s (the
+# collection orders k3s.service and k3s-agent.service after frr.service).
+module "wgmesh" {
   # renovate: datasource=gitlab-tags depName=garuda/ansible-role
   source   = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
   for_each = local.mesh_nodes
   # The hub's data disk (when configured) is mounted before anything that
-  # runs k3s on the hub: the chain easytier -> k3s_hub carries it forward.
+  # runs k3s on the hub: the chain wgmesh -> k3s_hub carries it forward.
   depends_on = [module.k3s_host, module.k3s_data_disk]
 
-  collection = local.easytier_collection
-  playbook   = "infra.easytier.mesh"
+  collection = local.wgmesh_collection
+  playbook   = "infra.wgmesh.mesh"
   hosts      = { (each.key) = local.k3s_hosts[each.key] }
   limit      = [each.key]
   generation = local.k3s_nodes[each.key].host_generation
   vars = {
-    mesh_address            = "${each.value.address}/${split("/", local.mesh.subnet)[1]}"
-    mesh_interface          = local.mesh.interface
-    mesh_mtu                = local.mesh.mtu
-    mesh_port               = local.mesh.port
-    mesh_peers              = local.mesh_peers[each.key]
-    mesh_underlay_interface = each.value.underlay_interface
-    # Controller-only file; read there by the collection, never by tofu. Passed
-    # absolute and tilde-expanded, like the SSH key path in k3s.tf.
-    mesh_network_secret_file = abspath(pathexpand(var.host_mesh.network_secret_file))
+    mesh_node       = each.key
+    mesh_address    = each.value.address
+    mesh_subnet     = local.mesh.subnet
+    mesh_interface  = local.mesh.interface
+    mesh_mtu        = local.mesh.mtu
+    mesh_links      = local.mesh_links[each.key]
+    mesh_public_key = wireguard_asymmetric_key.mesh[each.key].public_key
+    # A rotation (-replace) changes the inputs and re-runs the role.
+    mesh_ospf_key_sha256  = nonsensitive(sha256(random_password.ospf.result))
+    mesh_private_key_file = local_sensitive_file.mesh_key[each.key].filename
+    mesh_ospf_key_file    = local_sensitive_file.ospf_key.filename
   }
 }
 
@@ -135,9 +176,9 @@ module "k3s_hub" {
   # renovate: datasource=gitlab-tags depName=garuda/ansible-role
   source   = "git::${var.sources_prefix}/ansible-role.git?ref=v1.0.1"
   for_each = { hub = local.mesh_nodes.hub }
-  # Direct, not only through the easytier chain: k3s must never write below
+  # Direct, not only through the wgmesh chain: k3s must never write below
   # /var/lib/rancher/k3s before the data disk (when configured) is mounted.
-  depends_on = [module.easytier, module.k3s_data_disk]
+  depends_on = [module.wgmesh, module.k3s_data_disk]
 
   collection = local.k3s_collection
   playbook   = "infra.k3s.k3s"

@@ -24,7 +24,7 @@ mythology — Garuda transports traffic across isolated realms and boundaries.
 
 **Mesh with failover.** Branches, data centers, or individual servers connect
 through a geo-distributed mesh: the hub and the egress edges are nodes of one k3s
-cluster joined over a host mesh (EasyTier), RouterOS branches and end users join
+cluster joined over a WireGuard + OSPF host mesh, RouterOS branches and end users join
 over WireGuard tunnels. OSPF runs on top, so when a tunnel or a node goes down
 the remaining peers reconverge without operator action.
 

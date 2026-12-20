@@ -121,7 +121,7 @@ run "contract_ingress_ports_add_rules" {
 #   through ingress_ports, including ICMP (PMTU discovery), which has no port
 #   in a YC SG rule.
 # Code: locals.tf::local.all_ingress_rules, main.tf::yandex_vpc_security_group.this.
-# Assertion: the ingress rules are exactly the caller's (TCP 22, UDP 11010,
+# Assertion: the ingress rules are exactly the caller's (TCP 22, UDP 52010,
 #   ICMP without port), all from 0.0.0.0/0; the default http/https and the
 #   UDP 0-65535 rule are gone; egress stays open.
 # Method: Plan with default_ingress=false, SSH + UDP + ICMP in ingress_ports.
@@ -132,7 +132,7 @@ run "contract_ingress_ports_without_default_ingress_includes_portless_icmp" {
     default_ingress = false
     ingress_ports = [
       { protocol = "TCP", port = 22, description = "ssh" },
-      { protocol = "UDP", port = 11010, description = "mesh" },
+      { protocol = "UDP", port = 52010, description = "mesh" },
       { protocol = "ICMP", description = "pmtu" },
     ]
   }
@@ -141,7 +141,7 @@ run "contract_ingress_ports_without_default_ingress_includes_portless_icmp" {
     condition = alltrue([
       for r in yandex_vpc_security_group.this[0].ingress : (
         r.protocol == "ICMP" ? r.port == null && r.from_port == null && r.to_port == null :
-        r.protocol == "TCP" ? r.port == 22 : r.protocol == "UDP" ? r.port == 11010 : false
+        r.protocol == "TCP" ? r.port == 22 : r.protocol == "UDP" ? r.port == 52010 : false
       ) && toset(r.v4_cidr_blocks) == toset(["0.0.0.0/0"])
     ])
     error_message = "every ingress_ports entry must map to one ingress rule from 0.0.0.0/0; ICMP carries no port"

@@ -8,7 +8,7 @@
 | Terragrunt                      | Orchestrate multi-unit OpenTofu stacks                            |
 | Helm                            | Used internally by OpenTofu's Helm provider; `helm` CLI optional  |
 | SOPS + age                      | Decrypt secrets in SOPS-encrypted `inputs.tfvars.yaml`            |
-| `uv`                            | Run the Ansible playbooks of the infra.k3s / infra.easytier collections controller-side |
+| `uv`                            | Run the Ansible playbooks of the infra.k3s / infra.wgmesh collections controller-side |
 | `ssh-keyscan`, `flock`          | Trust-on-first-use host keys of every node (`openssh-client`, `util-linux`) |
 | [tunstrap](https://github.com/AlexMKX/tunstrap/tree/v0.0.3) (via `uvx`) | Materialize the hub kubeconfig over an SSH tunnel |
 

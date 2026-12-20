@@ -45,11 +45,16 @@ resource "terraform_data" "mesh_check" {
       error_message = "every edges key is a k3s node name and must be in infra_mesh.nodes; these are not: ${join(", ", [for k in keys(var.edges) : k if !contains(keys(var.infra_mesh.nodes), k)])}."
     }
 
-    # The hub-ros hostPort is opened on the hub node; on the mesh port its DNAT
-    # would take the UDP packets every agent joins the cluster through.
+    # The hub-ros and Firezone hostPorts are opened on the hub node; inside the
+    # host mesh port block their DNAT would take a mesh link's UDP packets.
     precondition {
-      condition     = !var.routeros_enabled || var.hub_ros.listen_port != var.infra_mesh.port
-      error_message = "hub_ros.listen_port must differ from infra_mesh.port (${var.infra_mesh.port}): the hub-ros hostPort on the hub node would take the EasyTier mesh port. Use another port."
+      condition     = !var.routeros_enabled || var.hub_ros.listen_port < var.infra_mesh.wg_port_block[0] || var.hub_ros.listen_port > var.infra_mesh.wg_port_block[1]
+      error_message = "hub_ros.listen_port (${try(var.hub_ros.listen_port, "unset")}) must be outside the host mesh port block ${join("-", var.infra_mesh.wg_port_block)}: the hub-ros hostPort on the hub node would take a mesh link's packets. Use another port or move host_mesh.wg_base_port."
+    }
+
+    precondition {
+      condition     = local.firezone_listen_port < var.infra_mesh.wg_port_block[0] || local.firezone_listen_port > var.infra_mesh.wg_port_block[1]
+      error_message = "Firezone's WireGuard port ${local.firezone_listen_port} must be outside the host mesh port block ${join("-", var.infra_mesh.wg_port_block)}: its hostPort on the hub node would take a mesh link's packets. Move host_mesh.wg_base_port."
     }
   }
 
@@ -352,6 +357,7 @@ module "firezone_kube" {
   configmaps  = module.garuda_guest_firezone_kube.configmaps
   ospf        = null
 
+  wg_listen_port        = local.firezone_listen_port
   database_secret_name  = module.firezone_db.secret_name
   encryption_secrets    = var.firezone_encryption_secrets
   wireguard_private_key = var.firezone_wireguard_private_key

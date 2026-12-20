@@ -87,11 +87,11 @@ output "routeros" {
   value       = var.routeros_enabled ? var.routeros : null
 }
 
-# The EasyTier host mesh the one k3s cluster runs on — the same contract as
+# The WireGuard + OSPF host mesh the one k3s cluster runs on — the same contract as
 # examples/local-stand/infra output "mesh": mini-site/garuda checks its
 # one_cluster against it (infra_mesh) and the e2e suite uses the same values.
 output "mesh" {
-  description = "The host mesh the k3s cluster runs on: {interface, mtu, port, subnet, hub_ip, nodes = {<name> = {address, underlay_ip, underlay_interface}}}."
+  description = "The host mesh the k3s cluster runs on: {interface, mtu, wg_port_block = [first, last] (UDP), subnet, hub_ip, nodes = {<name> = {address, underlay_ip, underlay_interface}}}."
   value       = local.mesh
 }
 
@@ -109,9 +109,19 @@ output "test_k3s_host_vars" {
   value       = local.k3s_host_vars
 }
 
-output "test_mesh_peers" {
-  description = "Internal: mesh peers per node (public addresses of the other nodes). Testing use only."
-  value       = local.mesh_peers
+output "test_mesh_links" {
+  description = "Internal: host mesh links per node, exactly as passed to module.wgmesh. Testing use only."
+  value       = local.mesh_links
+}
+
+output "test_edge_ingress_ports" {
+  description = "Internal: internet ingress per edge, exactly as passed to the compute modules. Testing use only."
+  value       = local.edge_ingress_ports
+}
+
+output "test_mesh_key_files" {
+  description = "Internal: file_permission of every controller key file. Testing use only."
+  value       = merge({ for k, f in local_sensitive_file.mesh_key : k => f.file_permission }, { ospf = local_sensitive_file.ospf_key.file_permission })
 }
 
 output "test_k3s_config" {

@@ -50,11 +50,11 @@ variables {
 
   one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
   infra_mesh = {
-    interface = "mesh0"
-    mtu       = 1380
-    port      = 11010
-    subnet    = "10.200.0.0/24"
-    hub_ip    = "10.200.0.10"
+    interface     = "mesh0"
+    mtu           = 1380
+    wg_port_block = [52000, 52255]
+    subnet        = "10.200.0.0/24"
+    hub_ip        = "10.200.0.10"
     nodes = {
       hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
       pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
@@ -237,11 +237,11 @@ run "service_lb_only_on_the_hub_node" {
   variables {
     one_cluster = { hub_node = "k3s-hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
     infra_mesh = {
-      interface = "mesh0"
-      mtu       = 1380
-      port      = 11010
-      subnet    = "10.200.0.0/24"
-      hub_ip    = "10.200.0.10"
+      interface     = "mesh0"
+      mtu           = 1380
+      wg_port_block = [52000, 52255]
+      subnet        = "10.200.0.0/24"
+      hub_ip        = "10.200.0.10"
       nodes = {
         k3s-hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
         pt      = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }

@@ -1,5 +1,5 @@
 # Tests for the one-cluster composition of examples/mini-site/infra: one k3s
-# cluster over an EasyTier host mesh (Proxmox hub = k3s server, GCP or Yandex
+# cluster over a WireGuard + OSPF host mesh (Proxmox hub = k3s server, GCP or Yandex
 # Cloud edges = agents). Validates the mesh wiring that mini-site/garuda and
 # the e2e suite consume: output "mesh" keeps the contract of
 # examples/local-stand/infra.
@@ -39,6 +39,22 @@ mock_provider "cloudflare" {}
 mock_provider "routeros" {}
 mock_provider "tls" {}
 mock_provider "local" {}
+mock_provider "random" {}
+# Distinct public keys per node, so a link can be traced to its peer.
+mock_provider "wireguard" {
+  override_resource {
+    target = wireguard_asymmetric_key.mesh["hub"]
+    values = { public_key = "hub-public-key" }
+  }
+  override_resource {
+    target = wireguard_asymmetric_key.mesh["pt"]
+    values = { public_key = "pt-public-key" }
+  }
+  override_resource {
+    target = wireguard_asymmetric_key.mesh["de"]
+    values = { public_key = "de-public-key" }
+  }
+}
 
 variables {
   env_slug = "mini-site"
@@ -74,11 +90,10 @@ variables {
   cluster_cidrs     = ["10.42.0.0/16", "10.43.0.0/16"]
   api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 
-  # The mesh secret is a controller path only: tofu never reads the file.
   host_mesh = {
-    hub_mesh_address    = "10.200.0.10"
-    subnet              = "10.200.0.0/24"
-    network_secret_file = "/tmp/mini-site-tests-mesh/secret"
+    hub_mesh_address = "10.200.0.10"
+    subnet           = "10.200.0.0/24"
+    key_dir          = "/tmp/mini-site-tests-mesh"
   }
 
   gcp = {
@@ -127,7 +142,7 @@ variables {
 # Validates: the unit composes one cluster the way examples/local-stand/infra
 #   does — the host step and the mesh on every node, the k3s server on the hub
 #   alone, one k3s agent per edge — and no node is a cluster of its own any more.
-# Code: k3s.tf::local.k3s_nodes (for_each of module.k3s_host), mesh.tf::local.mesh_nodes (for_each of module.easytier; module.k3s_hub takes its "hub" entry, module.k3s_agent every other one).
+# Code: k3s.tf::local.k3s_nodes (for_each of module.k3s_host), mesh.tf::local.mesh_nodes (for_each of module.wgmesh; module.k3s_hub takes its "hub" entry, module.k3s_agent every other one).
 # Assertion: the hub and one entry per edge are cluster nodes and mesh nodes;
 #   node_type is initial on the hub and agent on every edge (the collection
 #   refuses a second initial node: every edge joins the hub's cluster); the
@@ -212,35 +227,52 @@ run "mesh_addresses_survive_edge_removal" {
   }
 }
 
-# Validates: every node peers with the other nodes over their public (underlay)
-#   addresses and never with itself, so the collection's own-address assert
-#   holds and every node sees every other one (relay included).
-# Code: mesh.tf::local.mesh_peers (consumed by module.easytier).
-# Assertion: for each node the peer list is exactly the public IPv4 of every
-#   other node: the Proxmox hub address and the GCP edge public addresses.
-# Method: Plan with mock providers (the edge public IPv4 comes from the mocked
-#   google_compute_address / instance, read back through module.gcp_edges).
-run "mesh_peers_are_other_nodes" {
+# Validates: D6 of the host mesh plan: one link per node pair; on node A the
+#   link to B listens on wg_base_port + last octet of B, and A dials B's public
+#   address at B's port for A. Both ends of a link therefore agree.
+# Code: mesh.tf::local.mesh_port, local.mesh_links (consumed by module.wgmesh).
+# Assertion: the hub's link to pt is {peer pt, peer_address .11, pt's public
+#   key, listen_port 52011, endpoint 203.0.113.11:52010}; every node has
+#   exactly n-1 links, never to itself; for every link A->B, B's link to A
+#   listens on the port in A's endpoint and dials A's underlay at A's
+#   listen_port.
+# Method: Plan with hub .10, pt .11, de .12 and mock providers (distinct
+#   public keys per node).
+run "links_are_full_mesh_with_d6_ports" {
   command = plan
 
   assert {
-    condition     = toset(output.test_mesh_peers.hub) == toset(["203.0.113.11", "203.0.113.12"])
-    error_message = "the hub must peer with the public addresses of both edges"
-  }
-
-  assert {
-    condition     = toset(output.test_mesh_peers.pt) == toset([var.proxmox.hub.address, "203.0.113.12"]) && toset(output.test_mesh_peers.de) == toset([var.proxmox.hub.address, "203.0.113.11"])
-    error_message = "every edge must peer with the hub address and the other edge's public address, never with its own"
+    condition = one([for l in output.test_mesh_links.hub : l if l.peer == "pt"]) == {
+      peer            = "pt"
+      peer_address    = "10.200.0.11"
+      peer_public_key = "pt-public-key"
+      listen_port     = 52011
+      endpoint        = "203.0.113.11:52010"
+    }
+    error_message = "the hub's link to pt must listen on 52011 and dial pt's public address at 52010"
   }
 
   assert {
     condition = alltrue([
-      for name, peers in output.test_mesh_peers :
-      length(peers) == length(output.mesh.nodes) - 1 &&
-      !contains(peers, output.mesh.nodes[name].underlay_ip) &&
-      !contains(peers, output.mesh.nodes[name].address)
+      for name, links in output.test_mesh_links :
+      length(links) == length(output.mesh.nodes) - 1 &&
+      toset([for l in links : l.peer]) == toset([for k in keys(output.mesh.nodes) : k if k != name])
     ])
-    error_message = "a node must peer with every other node and never with its own underlay or mesh address"
+    error_message = "every node must have exactly one link to every other node and none to itself"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for a, links in output.test_mesh_links : [
+        for l in links : [
+          for back in output.test_mesh_links[l.peer] :
+          l.endpoint == "${output.mesh.nodes[l.peer].underlay_ip}:${back.listen_port}" &&
+          back.endpoint == "${output.mesh.nodes[a].underlay_ip}:${l.listen_port}"
+          if back.peer == a
+        ]
+      ]
+    ]))
+    error_message = "both ends of every link must agree: A dials B at B's listen port for A, and the other way round"
   }
 
   assert {
@@ -249,15 +281,213 @@ run "mesh_peers_are_other_nodes" {
   }
 }
 
+# Validates: adding an edge changes no existing link (Review Focus 2).
+# Code: mesh.tf::local.mesh_links.
+# Assertion: with a fourth node yy (.13, YC), every link among hub, pt and de
+#   is exactly as in the three-node plan above (literal values).
+# Method: Plan with edges pt, de and yy.
+run "adding_an_edge_keeps_existing_links" {
+  command = plan
+
+  variables {
+    edges = {
+      pt = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.0.11"
+      }
+      de = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "europe-west3"
+        zone         = "europe-west3-a"
+        fqdn_prefix  = "de"
+        mesh_address = "10.200.0.12"
+      }
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = toset([for l in output.test_mesh_links.hub : "${l.peer}/${l.listen_port}/${l.endpoint}" if l.peer != "ya"]) == toset([
+      "pt/52011/203.0.113.11:52010",
+      "de/52012/203.0.113.12:52010",
+      ]) && toset([for l in output.test_mesh_links.pt : "${l.peer}/${l.listen_port}/${l.endpoint}" if l.peer != "ya"]) == toset([
+      "hub/52010/${var.proxmox.hub.address}:52011",
+      "de/52012/203.0.113.12:52011",
+    ])
+    error_message = "adding an edge must not change any existing link's port or endpoint"
+  }
+
+  assert {
+    condition     = one([for l in output.test_mesh_links.hub : l.listen_port if l.peer == "ya"]) == 52013
+    error_message = "the new edge gets its own port on every existing node"
+  }
+}
+
+# Validates: an edge accepts from the internet only SSH, its WireGuard port for
+#   every other node and ICMP; nothing else.
+# Code: mesh.tf::local.edge_ingress_ports (gcp.tf, yc.tf).
+# Assertion: pt's ingress is exactly tcp/22, udp/52010 (hub), udp/52012 (de),
+#   icmp.
+# Method: Plan; the per-edge list is exposed by test_edge_ingress_ports.
+run "edge_ingress_is_wireguard_only" {
+  command = plan
+
+  assert {
+    condition = toset([
+      for r in output.test_edge_ingress_ports.pt : "${lower(r.protocol)}/${try(r.port, "any")}"
+    ]) == toset(["tcp/22", "udp/52010", "udp/52012", "icmp/any"])
+    error_message = "pt must accept exactly SSH, UDP 52010 (hub) and 52012 (de), and ICMP"
+  }
+}
+
+# Validates: wg_base_port moves the whole port block (A9: the perimeter reads
+#   the block from output mesh).
+# Code: variables.tf::var.host_mesh.wg_base_port; mesh.tf::local.mesh.
+# Assertion: wg_base_port = 53000 gives wg_port_block [53000, 53255] and the
+#   hub's link to pt listens on 53011.
+# Method: Plan with wg_base_port = 53000.
+run "base_port_moves_the_block" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      wg_base_port     = 53000
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+  }
+
+  assert {
+    condition     = output.mesh.wg_port_block == [53000, 53255] && one([for l in output.test_mesh_links.hub : l.listen_port if l.peer == "pt"]) == 53011
+    error_message = "wg_base_port 53000 must give the block [53000, 53255] and ports from 53000"
+  }
+}
+
+# Validates: the controller key files are private (D7).
+# Code: mesh.tf::local_sensitive_file.mesh_key, local_sensitive_file.ospf_key.
+# Assertion: one file per node plus the OSPF key, every one 0600.
+run "key_files_private" {
+  command = plan
+
+  assert {
+    condition     = output.test_mesh_key_files == { hub = "0600", pt = "0600", de = "0600", ospf = "0600" }
+    error_message = "every controller key file must be 0600"
+  }
+}
+
+# Validates: host mesh inputs the collection or the hub cannot honour are
+#   refused at plan time (D6, D9, interface-name length).
+# Code: variables.tf::var.host_mesh, var.edges validation.
+# Assertion: each plan fails on the named variable.
+# Method: One plan per rejection with expect_failures.
+run "rejects_mtu_1441" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      mtu              = 1441
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+  }
+
+  expect_failures = [var.host_mesh]
+}
+
+run "rejects_base_port_past_the_range" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      wg_base_port     = 65400
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+  }
+
+  expect_failures = [var.host_mesh]
+}
+
+run "rejects_block_containing_firezone" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      wg_base_port     = 51609
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+  }
+
+  expect_failures = [var.host_mesh]
+}
+
+run "rejects_relative_key_dir" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      key_dir          = "keys"
+    }
+  }
+
+  expect_failures = [var.host_mesh]
+}
+
+run "rejects_duplicate_last_octet" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/16"
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+    edges = {
+      pt = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "pt"
+        mesh_address = "10.200.1.10"
+      }
+    }
+  }
+
+  expect_failures = [var.edges]
+}
+
 # Validates: a Yandex Cloud edge is a full mesh node — in output.mesh.nodes
 #   with the only NIC of a YC VM (eth0) as its underlay interface, its public
-#   IPv4 peered by the hub and the GCP edge, peering both back, and published
+#   IPv4 dialled by the hub and the GCP edge, dialling both back, and published
 #   in DNS like a GCP edge.
-# Code: k3s.tf::local.edge_public_ipv4; mesh.tf::local.underlay_interface, local.mesh_nodes, local.mesh_peers; cloudflare.tf::cloudflare_record.edges.
+# Code: k3s.tf::local.edge_public_ipv4; mesh.tf::local.underlay_interface, local.mesh_nodes, local.mesh_links; cloudflare.tf::cloudflare_record.edges.
 # Assertion: output.mesh.nodes.ya = { address 10.200.0.13, underlay_ip
-#   203.0.113.13, underlay_interface eth0 }; the hub and pt list 203.0.113.13
-#   among their peers; ya lists the hub address and 203.0.113.11 and never its
-#   own addresses; the ya DNS record points at 203.0.113.13.
+#   203.0.113.13, underlay_interface eth0 }; the hub and pt dial
+#   203.0.113.13; ya dials the hub address and 203.0.113.11, never its own
+#   address; the ya DNS record points at 203.0.113.13.
 # Method: Plan with edges = { pt (gcp), ya (yc) } and mock providers (the YC
 #   address is overridden with a distinct TEST-NET-3 address).
 run "yc_edge_in_mesh" {
@@ -303,13 +533,13 @@ run "yc_edge_in_mesh" {
   }
 
   assert {
-    condition     = toset(output.test_mesh_peers.hub) == toset(["203.0.113.11", "203.0.113.13"]) && toset(output.test_mesh_peers.pt) == toset([var.proxmox.hub.address, "203.0.113.13"])
-    error_message = "the hub and the GCP edge must peer the YC edge's public address"
+    condition     = toset([for l in output.test_mesh_links.hub : l.endpoint]) == toset(["203.0.113.11:52010", "203.0.113.13:52010"]) && contains([for l in output.test_mesh_links.pt : l.endpoint], "203.0.113.13:52011")
+    error_message = "the hub and the GCP edge must dial the YC edge's public address"
   }
 
   assert {
-    condition     = toset(output.test_mesh_peers.ya) == toset([var.proxmox.hub.address, "203.0.113.11"])
-    error_message = "the YC edge must peer the hub address and the GCP edge's public address, never its own"
+    condition     = toset([for l in output.test_mesh_links.ya : l.endpoint]) == toset(["${var.proxmox.hub.address}:52013", "203.0.113.11:52013"])
+    error_message = "the YC edge must dial the hub address and the GCP edge's public address, never its own"
   }
 
   assert {
@@ -335,8 +565,8 @@ run "mesh_contract" {
   command = plan
 
   assert {
-    condition     = toset(keys(output.mesh)) == toset(["interface", "mtu", "port", "subnet", "hub_ip", "nodes"])
-    error_message = "output.mesh must have exactly the stand's keys: interface, mtu, port, subnet, hub_ip, nodes"
+    condition     = toset(keys(output.mesh)) == toset(["interface", "mtu", "wg_port_block", "subnet", "hub_ip", "nodes"])
+    error_message = "output.mesh must have exactly the stand's keys: interface, mtu, wg_port_block, subnet, hub_ip, nodes"
   }
 
   assert {
@@ -350,8 +580,8 @@ run "mesh_contract" {
   }
 
   assert {
-    condition     = output.mesh.interface == "mesh0" && output.mesh.mtu == 1380 && output.mesh.port == 11010 && output.mesh.subnet == "10.200.0.0/24"
-    error_message = "mesh defaults must be the stand's: mesh0, 1380, 11010, and the configured subnet"
+    condition     = output.mesh.interface == "mesh0" && output.mesh.mtu == 1380 && output.mesh.wg_port_block == [52000, 52255] && output.mesh.subnet == "10.200.0.0/24"
+    error_message = "mesh defaults must be the stand's: mesh0, 1380, the block [52000, 52255], and the configured subnet"
   }
 
   assert {
@@ -402,12 +632,13 @@ run "hub_k3s_config" {
 
 # Validates: the managed node firewall trusts the mesh subnet as node source
 #   and the Kube-OVN join CIDR beside the configured cluster CIDRs; every node
-#   needs ip_forward for the mesh to carry cluster traffic; the host step keeps
+#   needs ip_forward (transit) and no host-wide reverse-path filter (OSPF over
+#   the links), and no #228 socket buffer defaults any more; the host step keeps
 #   the mini-site mechanics (ubuntu bootstrap user, managed firewall).
 # Code: k3s.tf::local.k3s_host_vars (vars of module.k3s_host).
 # Assertion: node_trusted_cidrs == [host_mesh.subnet]; cluster_cidrs ==
-#   var.cluster_cidrs + 100.64.0.0/16; sysctls net.ipv4.ip_forward = "1" on
-#   every node.
+#   var.cluster_cidrs + 100.64.0.0/16; sysctls exactly ip_forward = "1" and
+#   all.rp_filter = "0" on every node.
 # Method: Plan with mock providers; the vars are exposed verbatim by the
 #   testing-only output test_k3s_host_vars.
 run "host_step_firewall_trusts_mesh" {
@@ -424,18 +655,13 @@ run "host_step_firewall_trusts_mesh" {
   }
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.sysctls["net.ipv4.ip_forward"] == "1"])
-    error_message = "every node must get net.ipv4.ip_forward = 1 (the mesh carries cluster traffic)"
-  }
-
-  # Regression: EasyTier's default socket receive buffer overflows under bursts.
-  assert {
     condition = toset(keys(output.test_k3s_host_vars)) == toset(keys(output.mesh.nodes)) && alltrue([
-      for name, v in output.test_k3s_host_vars :
-      lookup(v.sysctls, "net.core.rmem_default", "") == "4194304" &&
-      lookup(v.sysctls, "net.core.wmem_default", "") == "4194304"
+      for name, v in output.test_k3s_host_vars : v.sysctls == {
+        "net.ipv4.ip_forward"         = "1"
+        "net.ipv4.conf.all.rp_filter" = "0"
+      }
     ])
-    error_message = "every mesh node must receive the EasyTier socket buffer defaults before startup"
+    error_message = "every mesh node must get exactly ip_forward = 1 and all.rp_filter = 0 (transit and OSPF over the links), no #228 socket buffer defaults"
   }
 
   assert {
@@ -500,9 +726,9 @@ run "hub_mesh_address_inside_subnet" {
 
   variables {
     host_mesh = {
-      hub_mesh_address    = "10.201.0.10"
-      subnet              = "10.200.0.0/24"
-      network_secret_file = "/tmp/mini-site-tests-mesh/secret"
+      hub_mesh_address = "10.201.0.10"
+      subnet           = "10.200.0.0/24"
+      key_dir          = "/tmp/mini-site-tests-mesh"
     }
   }
 
@@ -568,12 +794,12 @@ run "edge_mesh_address_differs_from_hub" {
 }
 
 # Validates: an edge key is the node's k3s name and must satisfy the rule
-#   garuda/ applies to its own edges map (DNS-1123 label, at most 39
-#   characters for the Helm release border-router-<key>); infra refusing it
-#   here saves a k3s agent that never gets its border-router.
+#   garuda/ applies to its own edges map (a DNS-1123 label), narrowed by the
+#   host mesh: the link to a node is wg-<key>, at most 15 characters, so a key
+#   matches ^[a-z][a-z0-9]{0,11}$.
 # Code: variables.tf::var.edges validation (key form).
 # Assertion: plan fails on var.edges for an upper-case key, for a key with a
-#   dot and for a 40-character key; a 39-character key plans.
+#   dot and for a 13-character key; a 12-character key plans.
 # Method: Four plans with one edge key each.
 run "edge_key_is_a_dns1123_label" {
   command = plan
@@ -615,13 +841,13 @@ run "edge_key_has_no_dot" {
   ]
 }
 
-run "edge_key_at_most_39_characters" {
+run "edge_key_at_most_12_characters" {
   command = plan
 
   variables {
-    # 40 characters: one over the limit.
+    # 13 characters: one over the limit.
     edges = {
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" = {
+      "aaaaaaaaaaaaa" = {
         machine_type = "e2-small"
         region       = "us-central1"
         zone         = "us-central1-a"
@@ -636,16 +862,13 @@ run "edge_key_at_most_39_characters" {
   ]
 }
 
-run "edge_key_39_characters_is_accepted" {
+run "edge_key_12_characters_is_accepted" {
   command = plan
 
   variables {
-    # The GCP firewall name garuda-fw-garuda-<env_slug>-<key> is capped at 63
-    # by the provider, so a long key needs a short slug.
-    env_slug = "ms"
-    # 39 characters (border-router-<key> is 53: Helm's limit exactly).
+    # 12 characters: wg-<key> is 15, the interface name limit exactly.
     edges = {
-      "edge-node-0123456789-0123456789-0123456" = {
+      "edge01234567" = {
         machine_type = "e2-small"
         region       = "us-central1"
         zone         = "us-central1-a"
@@ -656,7 +879,7 @@ run "edge_key_39_characters_is_accepted" {
   }
 
   assert {
-    condition     = contains(keys(output.mesh.nodes), "edge-node-0123456789-0123456789-0123456")
-    error_message = "a 39-character edge key must plan and be a mesh node"
+    condition     = contains(keys(output.mesh.nodes), "edge01234567")
+    error_message = "a 12-character edge key must plan and be a mesh node"
   }
 }

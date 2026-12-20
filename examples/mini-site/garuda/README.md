@@ -140,11 +140,11 @@ one_cluster = {
   pod_mtu        = 1280          # 1280..1420, <= infra_mesh.mtu - 100; becomes mtu_policy.site_mtu
 }
 infra_mesh = { # infra output "mesh", as-is
-  interface = "mesh0"
-  mtu       = 1380
-  port      = 11010
-  subnet    = "10.200.0.0/24"
-  hub_ip    = "10.200.0.10"
+  interface     = "mesh0"
+  mtu           = 1380
+  wg_port_block = [52000, 52255]
+  subnet        = "10.200.0.0/24"
+  hub_ip        = "10.200.0.10"
   nodes = {
     hub = { address = "10.200.0.10", underlay_ip = "192.0.2.1", underlay_interface = "eth0" }
     pt  = { address = "10.200.0.11", underlay_ip = "192.0.2.2", underlay_interface = "ens4" }
@@ -157,8 +157,9 @@ A precondition (`terraform_data.mesh_check`) fails the plan when
 `hub_node_ip != infra_mesh.hub_ip`, `mesh_interface != infra_mesh.interface`,
 `pod_mtu > infra_mesh.mtu - 100` (Geneve headroom), a key of `edges` or the
 `hub_node` is not in `infra_mesh.nodes`, `hub_node` is a key of `edges` (the hub
-is not an edge), or — with RouterOS enabled — `hub_ros.listen_port` equals
-`infra_mesh.port` — a mismatch applied silently would point Kube-OVN's master at
+is not an edge), Firezone's WireGuard port (51620) or — with RouterOS enabled —
+`hub_ros.listen_port` lies inside `infra_mesh.wg_port_block` — a mismatch
+applied silently would point Kube-OVN's master at
 an address no node has, or pin a border-router to a node that never joins.
 `hub_node` is the mesh node whose `address` is `hub_node_ip`: the hub pins
 (`node = hub_node`) and Kube-OVN (`MASTER_NODES = hub_node_ip`) must land on

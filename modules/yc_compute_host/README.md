@@ -164,7 +164,7 @@ For an internet-facing host that serves only some of that, set
 default_ingress = false
 ingress_ports = [
   { protocol = "TCP", port = 22, description = "ssh" },
-  { protocol = "UDP", port = 11010, description = "mesh" },
+  { protocol = "UDP", port = 52010, description = "mesh" },
   { protocol = "ICMP", description = "pmtu" },
 ]
 ```

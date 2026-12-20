@@ -2,15 +2,15 @@
 
 This Terragrunt unit provisions infrastructure and exports the connection facts
 that the `garuda/` unit consumes: a hub VM on Proxmox VE (and, optionally, an
-idle test-client VM), edge VMs on GCP or Yandex Cloud, **one k3s cluster over an
-EasyTier host mesh**
+idle test-client VM), edge VMs on GCP or Yandex Cloud, **one k3s cluster over a
+WireGuard + OSPF host mesh**
 with the [infra.k3s collection](https://github.com/garuda-tunnel/k3s-bootstrap)
-and the [infra.easytier collection](https://github.com/garuda-tunnel/easytier)
+and the [infra.wgmesh collection](https://github.com/garuda-tunnel/wgmesh)
 (hub = k3s server, edges = agents), and the stand's Cloudflare DNS records.
 
 The composition is the one proven on the local stand
 (`examples/local-stand/infra`): per node `infra.k3s.host` →
-`infra.easytier.mesh` → `infra.k3s.k3s`, the hub first, then every edge joining
+`infra.wgmesh.mesh` → `infra.k3s.k3s`, the hub first, then every edge joining
 the hub over the mesh. There is no "one cluster per node" mode any more: two
 clusters are two terraform roots.
 
@@ -23,9 +23,9 @@ clusters are two terraform roots.
   Terraform; pass its volid as `proxmox.image_file_id`.
 - Provision the edge VMs on GCP (`modules/gcp_compute_host`) or on Yandex
   Cloud (`modules/yc_compute_host`), chosen per edge by `edges[*].cloud`. An
-  edge's public IP accepts from the internet only SSH (TCP 22), the EasyTier
-  mesh port over TCP and UDP (`host_mesh.port`) and ICMP; see "Edge exposure"
-  below.
+  edge's public IP accepts from the internet only SSH (TCP 22), its WireGuard
+  port for every other node (UDP, from `host_mesh.wg_base_port`) and ICMP; see
+  "Edge exposure" below.
 - Prepare every node with `module.k3s_host` (ansible-role v1.0.1, infra.k3s
   v1.0.1): the hub additionally installs `qemu-guest-agent` (the cloud image
   ships none). Host keys are trust-on-first-use: a `terraform_data` per host
@@ -39,15 +39,11 @@ clusters are two terraform roots.
 - With `proxmox.hub.data_disk_gb` set: give the hub a second, backed-up disk
   and mount the k3s data directory on it with `module.k3s_data_disk`
   (`infra.k3s.data_disk`) between the host step and the mesh (see below).
-- Bring up the host mesh with `module.easytier` (infra.easytier v1.0.0): every
-  node gets `mesh0` with its `mesh_address`; peers are the other nodes' public
-  addresses (the hub's Proxmox address, the edges' public IPv4 — whatever
-  their cloud), so every node sees every other one and EasyTier relays through
-  a third node when a direct path is down.
-  The host step sets 4 MiB default socket buffers before EasyTier starts.
-  On existing sites, restart `easytier` once per node after applying this
-  change if its sockets were created before the defaults were raised; schedule
-  that restart with the operator because it interrupts mesh traffic.
+- Bring up the host mesh with `module.wgmesh` (infra.wgmesh): every node gets
+  `mesh0` with its `mesh_address` and one WireGuard link per other node,
+  dialling its public address (the hub's Proxmox address, the edges' public
+  IPv4 — whatever their cloud); host OSPF routes around a blocked direct path
+  through a third node. See "Host mesh" below.
 - Install k3s in two steps: `module.k3s_hub["hub"]` (`initial` server,
   `readiness = "registered"` — no CNI yet) then `module.k3s_agent[<edge>]` per
   edge (`agent`, `head = "hub"`, joining the hub's mesh address). The split
@@ -80,8 +76,8 @@ All `connection_data_*` bundles carry the stand private key **by path**
 crosses the unit boundary (C7).
 
 `mesh` is the same contract as `examples/local-stand/infra`:
-`{ interface, mtu, port, subnet, hub_ip, nodes = { <name> = { address,
-underlay_ip, underlay_interface } } }`, one `nodes` entry per cluster node
+`{ interface, mtu, wg_port_block = [first, last], subnet, hub_ip, nodes = {
+<name> = { address, underlay_ip, underlay_interface } } }`, one `nodes` entry per cluster node
 (`hub` and every edge slug). `underlay_interface` follows the cloud: `eth0`
 on the Proxmox hub, `ens4` on a GCP edge, `eth0` on a YC edge.
 
@@ -185,27 +181,121 @@ file (JSON) — a secret, kept in SOPS like `gcp_credentials_json`; the yandex
 provider takes it as `service_account_key_file`. It never enters plan or
 state outputs.
 
-## Mesh inputs
+## Host mesh
+
+The k3s cluster runs on a host mesh: every node has a dummy `mesh0` with its
+mesh address /32 (also its k3s node IP), and one kernel WireGuard link
+`wg-<peer>` per other node. Host OSPF (FRR) routes the node addresses over the
+links. It is shaped by these assumptions:
+
+- Nodes are replaced, not repaired: roles converge and never uninstall, so a
+  leftover goes with a reinstall or one manual command (below).
+- Every node has a public address, so every pair gets a direct link; nodes
+  behind NAT are a later change.
+- A site is one cluster; client traffic transits the nodes, so a packet on a
+  link proves nothing about its sender and OSPF is MD5-authenticated.
+- The site's secrets live in its tofu state, which the site repo encrypts.
+- The mesh is only the cluster's underlay: it routes node /32s, never user
+  routes (those belong to the in-cluster OSPF).
+- The real failure is a blocked path between countries, not a dead node:
+  transit takes seconds, and the data plane is the kernel's, not a process.
+- Mesh changes are rare and planned, in a maintenance window under
+  [AR-0001](../../../docs/decisions/AR-0001-host-mesh-maintenance.md): user
+  traffic off the site before the change; before it returns, every node has
+  the `unreachable` route for the mesh subnet and reaches every peer address
+  through the mesh.
+
+What that gives:
+
+| Topic | How |
+|---|---|
+| Links | One point-to-point WireGuard interface per peer, `allowed-ips 0.0.0.0/0`; networkd installs no route for it, OSPF decides. Unnumbered: every link carries the node /32. |
+| Routing | OSPF area 0, point-to-point, hello 1 s / dead 4 s, `mesh0` passive, MD5 key 1 on every link, no redistribution: only node /32s. Routes carry `src` = the node address (Geneve leaves from it). `mesh0` holds `unreachable <subnet>`, so a missing route fails locally. |
+| Host settings | The host step sets `net.ipv4.ip_forward = 1` (transit) and `net.ipv4.conf.all.rp_filter = 0`; the collection relaxes only its links. |
+| Keys | `wireguard_asymmetric_key` per node and a 16-character `random_password` for OSPF, in state; written `0600` under `host_mesh.key_dir` for the collection, which writes them only into the netplan file (`0600`) and `frr.conf` (`frr:frr 0640`). Rotate with `-replace`, as a planned mesh change under AR-0001: a node's links (its WireGuard key) or every adjacency (the one OSPF key) are down until every node is applied. |
+| MTU | 1380 on `mesh0` and every link (1440 on the wire); pods get 1280. |
+
+### Ports
+
+On node A the link to node B listens on `wg_base_port + last octet of B`; A
+dials B's public address at B's port for A. Adding a node never changes an
+existing link. Example with the default `wg_base_port = 52000`:
+
+| Node (mesh address) | Listens for hub (.10) | for edge .11 | for edge .12 |
+|---|---|---|---|
+| hub (10.200.0.10) | — | 52011 | 52012 |
+| edge (10.200.0.11) | 52010 | — | 52012 |
+| edge (10.200.0.12) | 52010 | 52011 | — |
+
+The UDP block `[wg_base_port, wg_base_port + 255]` is the perimeter contract
+(output `mesh.wg_port_block`). The plan refuses a block containing Firezone's
+51620 here and, in `garuda/`, one containing `hub_ros.listen_port`. Every
+cloud edge opens its own ports (below); the site's upstream filter in front
+of the Proxmox hub must pass UDP `wg_base_port + last octet` of every edge to
+the hub.
+
+### Inputs
 
 - `host_mesh` (required): `hub_mesh_address` (the hub on the mesh — the agents
-  join the API there), `subnet`, and `network_secret_file`, an **absolute
-  controller path** to the mesh network secret (at least 16 printable ASCII
-  characters, no whitespace). The collection reads the file on the controller;
-  tofu never does, so the secret enters neither plan nor state. Rotate it by
-  writing a new file at a new path. `interface` (`mesh0`), `mtu` (`1380`) and
-  `port` (`11010`) default to the stand's values.
+  join the API there), `subnet`, and `key_dir`, a stable **absolute
+  controller directory** for the key files (outside the terragrunt cache, so a
+  fresh cache does not recreate them). `interface` (`mesh0`), `mtu` (`1380`,
+  at most 1440) and `wg_base_port` (`52000`) have defaults.
 - `edges[*].mesh_address` (required): the node's address on the mesh — also its
   k3s node IP and name (the edge slug). Addresses are explicit inputs, never
   derived: adding or removing an edge never shifts another node's address
   (OVN remembers the Node IP). They must be inside `host_mesh.subnet`, unique,
-  and differ from the hub's; a violation fails the plan.
-- Firewall for the mesh port: the collection listens on `udp://` and
-  `tcp://0.0.0.0:<host_mesh.port>` and peers dial UDP, so every GCP and YC
-  edge opens both protocols on that port (part of "Edge exposure" below); on
-  the Proxmox hub the collection's own guard accepts the port on the underlay
-  interface only (it drops it everywhere else), so the site's upstream filter
-  must pass `host_mesh.port` UDP and TCP to the hub.
-- The mesh MTU leaves 1280 for pods (`pod_mtu <= mtu - 100` in garuda).
+  differ from the hub's, and have unique last octets (they select the ports);
+  a violation fails the plan.
+- Edge keys match `^[a-z][a-z0-9]{0,11}$`: the link to a node is `wg-<key>`,
+  and an interface name has at most 15 characters.
+
+### State encryption
+
+A site root must encrypt its tofu state: the mesh private keys and the OSPF
+key live there, like the hub-ros keys.
+
+### Removing a node
+
+The collection never deletes a link, and FRR cannot drop the OSPF interface of
+a link that is still up. Right before the apply that removes the node, run
+`ip link delete wg-<node>` on every remaining node; otherwise that apply fails
+on them. After such a failed apply, delete the links, run
+`systemctl restart frr` on those nodes (the failed reload leaves FRR's
+configuration locked) and apply again.
+
+### Upgrading a site from EasyTier
+
+The site is down from the first command below until the apply is done, so
+follow [AR-0001](../../../docs/decisions/AR-0001-host-mesh-maintenance.md):
+user traffic off the site first; before it returns, check the `unreachable`
+route and peer reachability on every node.
+
+1. Repin both units and set `host_mesh.key_dir`; drop `host_mesh.port` and
+   `host_mesh.network_secret_file`, and `port` from `garuda/`'s `infra_mesh`
+   (now `wg_port_block`).
+2. On the site's upstream filter in front of the Proxmox hub, open UDP
+   `wg_base_port + last octet` of every edge to the hub (see "Ports") and close
+   the old EasyTier port. Without it, handshakes the edges start are dropped.
+3. Read the infra plan. Expected: the key resources and files, the `wgmesh`
+   module, reruns of the ansible steps, and the edge firewall rules (UDP
+   ports in, the old mesh port out). No VM, disk or address change; anything
+   else, stop.
+4. On every node, as root (safe to re-run):
+
+   ```sh
+   systemctl disable --now easytier.service
+   rm -f /etc/systemd/system/easytier.service /etc/systemd/system/*.d/*easytier*
+   rm -rf /etc/easytier /usr/local/lib/easytier /var/cache/easytier
+   nft list table inet easytier_guard >/dev/null 2>&1 && nft delete table inet easytier_guard
+   systemctl daemon-reload
+   sed -i '/^net\.core\.[rw]mem_default/d' /etc/sysctl.d/90-k3s-bootstrap.conf
+   ```
+
+   Then set `net.core.rmem_default` and `net.core.wmem_default` back to the
+   kernel default with `sysctl -w` (read the value on a freshly installed
+   node with `sysctl net.core.rmem_default`), so the node matches a new one.
+5. Apply. If the cluster does not converge, reinstall the site.
 
 ## Edge exposure
 
@@ -215,7 +305,7 @@ A cloud edge (`gcp.tf`, `yc.tf`) is an internet-facing k3s agent. Its firewall
 | Rule | Why |
 |---|---|
 | TCP 22 | The operator (`garuda@<public IP>`) and the controller: the k3s-bootstrap host step, the mesh and the k3s plays connect to the public IP (`connection_data_edges`). |
-| TCP and UDP `host_mesh.port` | The EasyTier listener (`infra.easytier.mesh`: `udp://` and `tcp://0.0.0.0:<port>`; peers dial UDP). The port comes from `host_mesh.port`, never a constant. |
+| UDP `wg_base_port + last octet` of every other node | The edge's WireGuard link to that node (see "Host mesh"). |
 | ICMP | PMTU discovery (the mesh MTU is below the underlay's) and diagnostics. |
 
 Nothing else: the portal, Firezone's WireGuard listener and the ServiceLB
@@ -227,6 +317,8 @@ and **all of UDP 0-65535** from the internet. Until v2.1.3 the edges used it;
 applying this unit on such a site updates the firewall / security group rules
 in place — no VM or address is recreated (`tests/infra.tftest.hcl`,
 `edge_ingress_is_ssh_mesh_and_icmp_only`).
+
+The mesh MTU leaves 1280 for pods (`pod_mtu <= mtu - 100` in garuda).
 
 ## Firezone portal name (`firezone_fqdn`)
 
@@ -397,7 +489,7 @@ With `data_disk_gb` set:
   drop-in that makes the k3s units wait for the mount. The device is addressed
   by the serial, `/dev/disk/by-id/virtio-garuda-data` — a virtio device name
   (`vdb`) depends on enumeration order. The step runs after
-  `module.k3s_host` and before `module.easytier` and, directly,
+  `module.k3s_host` and before `module.wgmesh` and, directly,
   `module.k3s_hub`, so k3s never starts on the root disk's empty directory.
 - The role **never overwrites**: a disk with a filesystem or a partition
   table is left as is (an existing ext4 of the right type is mounted), and an

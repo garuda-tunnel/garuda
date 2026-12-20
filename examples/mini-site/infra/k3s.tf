@@ -80,12 +80,12 @@ locals {
     # firewall node trust implies API/etcd trust.
     node_trusted_cidrs = [var.host_mesh.subnet]
     api_trusted_cidrs  = var.api_trusted_cidrs
-    # The mesh interface forwards cluster traffic between the nodes.
+    # The host mesh forwards cluster traffic between the nodes (transit), and
+    # OSPF neighbours arrive on links without a route back yet: no host-wide
+    # reverse-path filter (the collection relaxes its own links).
     sysctls = {
-      "net.ipv4.ip_forward" = "1"
-      # EasyTier does not set SO_RCVBUF: creation-time 208 KiB buffers overflow under bursts.
-      "net.core.rmem_default" = "4194304"
-      "net.core.wmem_default" = "4194304"
+      "net.ipv4.ip_forward"         = "1"
+      "net.ipv4.conf.all.rp_filter" = "0"
     }
   }
   k3s_host_vars = {

@@ -23,7 +23,7 @@ and takes `oci_prefix` without a default, so the root always forwards it.
 ## Units
 
 The site is **one k3s cluster**: the Proxmox VE hub is the k3s server, the cloud
-edges (GCP or Yandex Cloud) are agents joined over an EasyTier host mesh, and
+edges (GCP or Yandex Cloud) are agents joined over a WireGuard + OSPF host mesh, and
 Kube-OVN runs the pod network on top of it. Two clusters are two terraform
 roots. Deploy in order:
 
@@ -134,6 +134,20 @@ data migration, not just a ref bump:
 - Durability of the new database (data disk placement, re-attach after a VM rebuild) is an
   operator duty: see
   [`garuda/README.md`](garuda/README.md) → "Operator prerequisites".
+
+## Upgrading to 3.0.0
+
+The host mesh is WireGuard + OSPF (`infra.wgmesh`) instead of EasyTier. The
+upgrade takes the site down for a maintenance window and removes EasyTier by
+hand: follow [`infra/README.md`](infra/README.md) → "Upgrading a site from
+EasyTier".
+
+- `infra/`: `host_mesh.port` and `host_mesh.network_secret_file` are removed;
+  `host_mesh.key_dir` is required and `host_mesh.wg_base_port` (52000) is new.
+  Edge keys must match `^[a-z][a-z0-9]{0,11}$`. The site must encrypt its
+  state: it holds the mesh keys.
+- `garuda/`: `infra_mesh` takes the infra output as-is, now with
+  `wg_port_block` instead of `port`; `hub_ros.listen_port` must be outside it.
 
 ## Upgrading to 2.0.0
 

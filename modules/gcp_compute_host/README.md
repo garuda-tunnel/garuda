@@ -123,7 +123,7 @@ For an internet-facing host that serves only some of that, set
 default_ingress = false
 ingress_ports = [
   { protocol = "tcp", port = 22, description = "ssh" },
-  { protocol = "udp", port = 11010, description = "mesh" },
+  { protocol = "udp", port = 52010, description = "mesh" },
   { protocol = "icmp", description = "pmtu" },
 ]
 ```

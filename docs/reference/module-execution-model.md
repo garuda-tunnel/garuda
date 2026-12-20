@@ -10,7 +10,7 @@
 ```
 compute module (yc_compute_host / gcp_compute_host / proxmox)
   -> outputs connection_data (including instance_token, SSH host)
-  -> infra.k3s.host + infra.easytier.mesh (ansible-role runner: the host mesh)
+  -> infra.k3s.host + infra.wgmesh.mesh (ansible-role runner: the host mesh)
   -> infra.k3s.k3s (hub = initial server, edges = agents: one cluster)
   -> outputs connection_data_* and mesh
   -> tunstrap (SSH tunnel + kubeconfig fetch + server: rewrite)
@@ -30,7 +30,7 @@ output `connection_data`. They are responsible for:
 - Seeding the stand SSH public key (`ssh_public_key`) for the bootstrap user.
 - Populating `connection_data.instance_token` from the cloud instance ID.
 
-**infra.k3s / infra.easytier** (`examples/mini-site/infra/k3s.tf`,
+**infra.k3s / infra.wgmesh** (`examples/mini-site/infra/k3s.tf`,
 `mesh.tf`) prepare each node, bring up the host mesh and install k3s — the hub
 as the `initial` server, then every edge as an `agent` joining the hub's mesh
 address. mini-site no longer installs k3s through cloud-init

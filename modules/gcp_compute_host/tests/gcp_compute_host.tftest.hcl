@@ -94,7 +94,7 @@ run "contract_ingress_ports_without_default_ingress_includes_portless_icmp" {
     default_ingress = false
     ingress_ports = [
       { protocol = "tcp", port = 22, description = "ssh" },
-      { protocol = "udp", port = 11010, description = "mesh" },
+      { protocol = "udp", port = 52010, description = "mesh" },
       { protocol = "icmp", description = "pmtu" },
     ]
   }
@@ -102,7 +102,7 @@ run "contract_ingress_ports_without_default_ingress_includes_portless_icmp" {
   assert {
     condition = alltrue([
       for a in google_compute_firewall.this[0].allow :
-      a.protocol == "icmp" ? a.ports == null : length(a.ports) == 1 && a.ports[0] == (a.protocol == "tcp" ? "22" : "11010")
+      a.protocol == "icmp" ? a.ports == null : length(a.ports) == 1 && a.ports[0] == (a.protocol == "tcp" ? "22" : "52010")
     ])
     error_message = "every ingress_ports entry must map to one allow block; ICMP carries no ports"
   }

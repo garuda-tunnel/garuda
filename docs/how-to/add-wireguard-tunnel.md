@@ -1,8 +1,8 @@
 # How to Add a WireGuard Tunnel
 
 > **Mini-site is one cluster.** The hub and every egress edge are nodes of the
-> same k3s cluster, joined over the host mesh (EasyTier), so there is **no
-> WireGuard tunnel between the hub and an edge**. An edge is added as a k3s
+> same k3s cluster, joined over the WireGuard + OSPF host mesh, so there is **no
+> garuda tunnel module between the hub and an edge**. An edge is added as a k3s
 > agent with a bare `border_router` pinned to its node — see
 > [How to add a Linux egress](add-linux-egress.md) and the
 > [reference topology](../getting-started/reference-topology.md). In mini-site
@@ -28,7 +28,8 @@ tunnel types for deployments outside mini-site:
 > (Firezone client WireGuard on 51620 is unaffected). Each tunnel also needs its
 > own unique hub UDP port (every hub-side endpoint binds a `hostPort` on the shared
 > hub node). Mini-site currently uses 51822 for `hub_ros`; for a new tunnel pick
-> any free hub port that is not 51820/51821.
+> any free hub port that is not 51820/51821 and not in the host mesh's UDP
+> block (`infra` output `mesh.wg_port_block`, 52000-52255 by default).
 
 ## k3s-to-k3s tunnel
 

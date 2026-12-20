@@ -348,9 +348,11 @@ variable "edges" {
     error_message = "edge keys must be DNS-1123 labels (they are the k3s node names and become nodeSelector label values kubernetes.io/hostname=<key>)."
   }
 
+  # The host mesh names the link to a node wg-<key>: an interface name has at
+  # most 15 characters.
   validation {
-    condition     = alltrue([for key in keys(var.edges) : length(key) <= 39])
-    error_message = "edge keys must be at most 39 characters: the garuda unit deploys the Helm release border-router-<key> (maximum 53)."
+    condition     = alltrue([for key in keys(var.edges) : can(regex("^[a-z][a-z0-9]{0,11}$", key))])
+    error_message = "edge keys must match ^[a-z][a-z0-9]{0,11}$: every node gets the host mesh link wg-<key>, and an interface name has at most 15 characters."
   }
 
   validation {
@@ -377,24 +379,33 @@ variable "edges" {
     condition     = length(distinct([for e in values(var.edges) : e.mesh_address])) == length(var.edges) && !contains([for e in values(var.edges) : e.mesh_address], var.host_mesh.hub_mesh_address)
     error_message = "edges[*].mesh_address must be unique and differ from host_mesh.hub_mesh_address: every node needs its own address on the mesh."
   }
+
+  # The host mesh ports are wg_base_port + last octet of the peer.
+  validation {
+    condition     = length(distinct([for a in concat([var.host_mesh.hub_mesh_address], [for e in values(var.edges) : e.mesh_address]) : try(split(".", a)[3], a)])) == length(var.edges) + 1
+    error_message = "the last octets of host_mesh.hub_mesh_address and every edges[*].mesh_address must be unique: they select the host mesh ports."
+  }
 }
 
-# --- Host mesh (EasyTier): the network the one k3s cluster runs on ---
+# --- Host mesh (WireGuard + OSPF): the network the one k3s cluster runs on ---
 variable "host_mesh" {
   description = <<-EOT
-    EasyTier host mesh every node (hub and edges) joins before k3s; the
-    cluster's node IPs are the mesh addresses. hub_mesh_address is the hub's
-    address inside subnet (the agents join the API there). network_secret_file
-    is a controller path to the mesh network secret: read there by the
-    collection only, never by tofu, so the secret never enters plan or state.
+    Host mesh every node (hub and edges) joins before k3s; the cluster's node
+    IPs are the mesh addresses. hub_mesh_address is the hub's address inside
+    subnet (the agents join the API there). Every node pair gets a WireGuard
+    link; on node A the link to B listens on wg_base_port + last octet of B,
+    so the UDP block [wg_base_port, wg_base_port + 255] is the perimeter
+    contract (output mesh.wg_port_block). key_dir is a stable absolute
+    controller directory the node keys and the OSPF key are written to
+    (0600) from state, for the collection to read.
   EOT
   type = object({
-    hub_mesh_address    = string
-    subnet              = string
-    interface           = optional(string, "mesh0")
-    mtu                 = optional(number, 1380)
-    port                = optional(number, 11010)
-    network_secret_file = string
+    hub_mesh_address = string
+    subnet           = string
+    interface        = optional(string, "mesh0")
+    mtu              = optional(number, 1380)
+    wg_base_port     = optional(number, 52000)
+    key_dir          = string
   })
 
   validation {
@@ -402,14 +413,27 @@ variable "host_mesh" {
     error_message = "host_mesh.subnet must be a valid CIDR and hub_mesh_address an IPv4 address inside it."
   }
 
+  # 1440 + WireGuard's 60 bytes fit GCP's 1460.
   validation {
-    condition     = can(regex("^[a-z][a-z0-9]{0,14}$", var.host_mesh.interface)) && var.host_mesh.mtu >= 1280 && var.host_mesh.mtu <= 1500 && var.host_mesh.port >= 1 && var.host_mesh.port <= 65535 && floor(var.host_mesh.port) == var.host_mesh.port
-    error_message = "host_mesh.interface must match ^[a-z][a-z0-9]{0,14}$, mtu must be 1280 to 1500 and port an integer 1 to 65535 (the infra.easytier.mesh contract)."
+    condition     = can(regex("^[a-z][a-z0-9]{0,14}$", var.host_mesh.interface)) && var.host_mesh.mtu >= 1280 && var.host_mesh.mtu <= 1440
+    error_message = "host_mesh.interface must match ^[a-z][a-z0-9]{0,14}$ and mtu must be 1280 to 1440 (WireGuard adds 60 bytes on the wire)."
   }
 
   validation {
-    condition     = trimspace(var.host_mesh.network_secret_file) != "" && can(regex("^/", pathexpand(var.host_mesh.network_secret_file)))
-    error_message = "host_mesh.network_secret_file must be an absolute controller path (the collection reads it there; tofu never does)."
+    condition     = floor(var.host_mesh.wg_base_port) == var.host_mesh.wg_base_port && var.host_mesh.wg_base_port >= 1024 && var.host_mesh.wg_base_port + 255 <= 65535
+    error_message = "host_mesh.wg_base_port must be an integer from 1024 to 65280 (the block [wg_base_port, wg_base_port + 255] must fit)."
+  }
+
+  # Firezone's WireGuard listens on the hub at 51620 (mini-site/garuda passes it
+  # explicitly and re-checks): refused here before anything is applied.
+  validation {
+    condition     = 51620 < var.host_mesh.wg_base_port || 51620 > var.host_mesh.wg_base_port + 255
+    error_message = "host_mesh.wg_base_port: the block [wg_base_port, wg_base_port + 255] must not contain 51620, Firezone's WireGuard port on the hub."
+  }
+
+  validation {
+    condition     = can(regex("^/", pathexpand(var.host_mesh.key_dir)))
+    error_message = "host_mesh.key_dir must be an absolute controller path (a fresh terragrunt cache must not recreate the key files)."
   }
 }
 

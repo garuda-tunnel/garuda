@@ -23,6 +23,8 @@ mock_provider "cloudflare" {}
 mock_provider "routeros" {}
 mock_provider "tls" {}
 mock_provider "local" {}
+mock_provider "random" {}
+mock_provider "wireguard" {}
 
 variables {
   env_slug = "mini-site"
@@ -61,9 +63,9 @@ variables {
   api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 
   host_mesh = {
-    hub_mesh_address    = "10.200.0.10"
-    subnet              = "10.200.0.0/24"
-    network_secret_file = "/tmp/mini-site-tests-mesh/secret"
+    hub_mesh_address = "10.200.0.10"
+    subnet           = "10.200.0.0/24"
+    key_dir          = "/tmp/mini-site-tests-mesh"
   }
 
   gcp = {
@@ -142,14 +144,14 @@ run "hub_data_disk" {
 #   — the device is the by-id path of the serial, the mount is the
 #   collection default (/var/lib/rancher/k3s: k3s data and local-path, hence
 #   the CNPG database) — with the hub's own SSH bundle and generation token.
-# Code: k3s.tf::local.k3s_data_disk (for_each, hosts, vars of module.k3s_data_disk), module.k3s_data_disk; mesh.tf::module.easytier depends_on.
+# Code: k3s.tf::local.k3s_data_disk (for_each, hosts, vars of module.k3s_data_disk), module.k3s_data_disk; mesh.tf::module.wgmesh depends_on.
 # Assertion: the data_disk step is keyed "hub" only, takes the hub's host
 #   bundle and generation, device /dev/disk/by-id/virtio-garuda-data and no
 #   fstype/mount overrides.
 # Method: Plan with data_disk_gb = 50 and mock providers. The runner module
 #   has no outputs, so its inputs are exposed by the testing-only output
 #   test_k3s_data_disk. The ordering (after module.k3s_host, before the mesh
-#   and k3s through module.easytier's depends_on) is not observable from a
+#   and k3s through module.wgmesh's depends_on) is not observable from a
 #   test assertion: a module instance is an empty object here. It is pinned
 #   by the plan compiling only as far as the references go; the chain itself
 #   is documented in k3s.tf and infra/README.md.

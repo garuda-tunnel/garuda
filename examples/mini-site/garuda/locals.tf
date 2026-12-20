@@ -24,6 +24,10 @@ locals {
   } : null
 
   # --- Firezone workload facts. ---
+  # Firezone's WireGuard hostPort on the hub. The infra unit refuses a host
+  # mesh port block containing it (variables.tf::host_mesh) before any apply.
+  firezone_listen_port = 51620
+
   firezone_facts = {
     admin_email    = var.firezone_admin_email
     admin_password = var.firezone_admin_password

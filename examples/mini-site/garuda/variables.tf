@@ -56,13 +56,15 @@ variable "one_cluster" {
 # --- Host mesh the cluster runs on (infra output `mesh`) ---
 variable "infra_mesh" {
   description = <<-EOT
-    The infra unit's output `mesh`: { interface, mtu, port, subnet, hub_ip,
-    nodes = { <name> = { address, underlay_ip, underlay_interface } } }.
+    The infra unit's output `mesh`: { interface, mtu, wg_port_block, subnet,
+    hub_ip, nodes = { <name> = { address, underlay_ip, underlay_interface } } }.
     node names are `hub` and the edge keys. Checked against one_cluster and
     edges by a precondition (main.tf): hub_node_ip == hub_ip, hub_node is the
     node with that address, mesh_interface == interface, pod_mtu <= mtu - 100
-    (Geneve headroom), and every edges key is a node. Only these facts are read; the map is `any`
-    because infra adds members (port, subnet) this unit does not use.
+    (Geneve headroom), every edges key is a node, and no hub UDP hostPort
+    (hub-ros, Firezone) inside wg_port_block = [first, last]. Only these facts
+    are read; the map is `any` because infra adds members (subnet) this unit
+    does not use.
   EOT
   type        = any
 
@@ -73,9 +75,10 @@ variable "infra_mesh" {
       can(cidrhost("${var.infra_mesh.hub_ip}/32", 0)),
       can(regex("^[a-z][a-z0-9]{0,14}$", var.infra_mesh.interface)),
       can(var.infra_mesh.mtu - 100),
+      can(var.infra_mesh.wg_port_block[1] - var.infra_mesh.wg_port_block[0]),
       can(keys(var.infra_mesh.nodes)),
     ])
-    error_message = "infra_mesh must be the infra output \"mesh\": hub_ip (IPv4), interface, mtu (number) and nodes (a map keyed by node name)."
+    error_message = "infra_mesh must be the infra output \"mesh\": hub_ip (IPv4), interface, mtu (number), wg_port_block ([first, last]) and nodes (a map keyed by node name)."
   }
 }
 
@@ -271,8 +274,9 @@ variable "edges" {
 variable "hub_ros" {
   description = <<-EOT
     WireGuard tunnel parameters for the RouterOS <-> hub tunnel. Required when
-    routeros_enabled. listen_port must differ from infra_mesh.port: the
-    tunnel's hostPort is opened on the hub node (checked by the mesh precondition).
+    routeros_enabled. listen_port must be outside infra_mesh.wg_port_block:
+    the tunnel's hostPort is opened on the hub node (checked by the mesh
+    precondition).
     ospf_in_filter_chain optionally names a pre-created RouterOS inbound filter
     chain to raise the new instance's route distance during migration.
   EOT

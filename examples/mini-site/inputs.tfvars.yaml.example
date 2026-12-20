@@ -89,11 +89,11 @@ ssh_private_key_file: /home/operator/.garuda-stand/id_ed25519
 known_hosts_file: /home/operator/.garuda-stand/known_hosts
 
 # One k3s cluster: the hub is the server, every edge an agent. The nodes
-# reach each other over the EasyTier host mesh; mesh addresses are explicit
-# inputs (one per node inside subnet, never derived), so adding or removing
-# an edge never shifts another node's address. network_secret_file is an
-# absolute controller path to the mesh secret (at least 16 printable ASCII
-# characters, no whitespace): read by the collection only, never by tofu.
+# reach each other over the WireGuard + OSPF host mesh; mesh addresses are
+# explicit inputs (one per node inside subnet, never derived), so adding or
+# removing an edge never shifts another node's address. key_dir is a stable
+# absolute controller directory the mesh keys are written to (0600) from
+# state; the state holds the keys, so the site must encrypt it.
 k3s_version: "v1.33.0+k3s1"
 cluster_cidrs: ["10.42.0.0/16", "10.43.0.0/16"]
 api_trusted_cidrs: ["192.0.2.0/24", "198.51.100.0/24"]
@@ -102,11 +102,11 @@ host_mesh:
   subnet: 10.200.0.0/24
   interface: mesh0      # default
   mtu: 1380             # default
-  port: 11010           # default
-  network_secret_file: /home/operator/.garuda-stand/mesh/secret
+  wg_base_port: 52000   # default; UDP block 52000-52255
+  key_dir: /home/operator/.garuda-stand/mesh
 
 # Edges: k3s agents of the cluster, one entry per edge keyed by its k3s node
-# name (DNS-1123 label). Both units read this one map, each only its own
+# name (^[a-z][a-z0-9]{0,11}$: its host mesh link is wg-<key>). Both units read this one map, each only its own
 # fields: infra/ takes the cloud and compute fields plus mesh_address (the
 # node's address on the host mesh), garuda/ takes only ospf_router_id_peer
 # (the router-id of the border-router pinned to that node); every other
@@ -209,9 +209,9 @@ border_subnet: 192.0.2.64/26
 firezone_client_subnet: 10.0.24.0/24
 
 # Hub <-> RouterOS WireGuard tunnel (the only WireGuard tunnel of the site;
-# required when routeros_enabled). listen_port must differ from
-# infra_mesh.port (11010): the hub-ros hostPort on the hub node would take the
-# EasyTier mesh port.
+# required when routeros_enabled). listen_port must be outside
+# infra_mesh.wg_port_block (52000-52255 by default): the hub-ros hostPort on
+# the hub node would take a host mesh link's packets.
 hub_ros:
   hub_cidr: 192.0.2.161/28
   routeros_cidr: 192.0.2.162/28
