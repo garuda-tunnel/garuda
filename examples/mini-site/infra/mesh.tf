@@ -8,7 +8,7 @@
 
 locals {
   # renovate: datasource=gitlab-tags depName=garuda/wgmesh
-  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.1.0" }
+  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.1.1" }
 
   # The only NIC of the Proxmox VM (eth0, seen on a live hub), of the GCP
   # instance (ens4) and of the YC VM (eth0): the address the node is reached on.
