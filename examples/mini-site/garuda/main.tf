@@ -1,8 +1,12 @@
 locals {
-  # site_mtu: the pod MTU that leaves the mesh encapsulation headroom
-  # (one_cluster.pod_mtu, checked against infra_mesh.mtu below).
+  # Derived from the infra mesh MTU (itself the site's underlay MTU - 60), one
+  # encapsulation per step, IPv4 everywhere. Pods: Geneve is 58 bytes (IP 20 +
+  # UDP 8 + Geneve 8 + OVN option 8 + inner Ethernet 14). site_mtu (the
+  # clients' tunnel MTU, every MSS, the border NAD): the tunnel servers run in
+  # pods, so their WireGuard packet (inner + 60) must fit the pod MTU whole.
+  pod_mtu = var.infra_mesh.mtu - 60
   mtu_policy = {
-    site_mtu = var.one_cluster.pod_mtu
+    site_mtu = local.pod_mtu - 60
   }
 
   # Garuda chart version deployed via module.garuda_k8s_*.
@@ -22,22 +26,20 @@ locals {
 # mesh output is usable), so it is checked against the infra unit's output
 # `mesh` here: a wrong master address or interface names a node that does not
 # exist, a hub_node whose mesh address is not hub_node_ip moves the hub pins to
-# another node, a pod_mtu above mtu - 100 loses the Geneve headroom, an
-# edge whose node is not in the cluster would get a border-router that never
-# schedules, and the hub is not an edge (nodes contains it, so the edge check
-# alone would accept it).
+# another node, an edge whose node is not in the cluster would get a
+# border-router that never schedules, and the hub is not an edge (nodes
+# contains it, so the edge check alone would accept it).
 resource "terraform_data" "mesh_check" {
   lifecycle {
     precondition {
       condition = alltrue([
         var.one_cluster.hub_node_ip == var.infra_mesh.hub_ip,
         var.one_cluster.mesh_interface == var.infra_mesh.interface,
-        var.one_cluster.pod_mtu <= var.infra_mesh.mtu - 100,
         contains(keys(var.infra_mesh.nodes), var.one_cluster.hub_node),
         try(var.infra_mesh.nodes[var.one_cluster.hub_node].address == var.one_cluster.hub_node_ip, false),
         !contains(keys(var.edges), var.one_cluster.hub_node),
       ])
-      error_message = "one_cluster must match the infra mesh (infra output \"mesh\"): hub_node_ip == hub_ip, mesh_interface == interface, pod_mtu <= mtu - 100, hub_node must be a mesh node whose address is hub_node_ip and not an edges key; update the static values to the infra output."
+      error_message = "one_cluster must match the infra mesh (infra output \"mesh\"): hub_node_ip == hub_ip, mesh_interface == interface, hub_node must be a mesh node whose address is hub_node_ip and not an edges key; update the static values to the infra output."
     }
 
     precondition {

@@ -98,12 +98,14 @@ inert loopback branch.
 
 **`one_cluster` (required) and `infra_mesh` (required).** `one_cluster` holds
 the static facts of the cluster — `hub_node` (the hub's k3s node name),
-`hub_node_ip` (its mesh address, Kube-OVN `MASTER_NODES`), `mesh_interface`
-(Kube-OVN `IFACE`) and `pod_mtu` (becomes `mtu_policy.site_mtu`). `infra_mesh`
-is the infra output `mesh` as-is. A precondition (`terraform_data.mesh_check`)
+`hub_node_ip` (its mesh address, Kube-OVN `MASTER_NODES`) and `mesh_interface`
+(Kube-OVN `IFACE`). `infra_mesh` is the infra output `mesh` as-is; its `mtu`
+is the only MTU the unit reads: the pod MTU is `infra_mesh.mtu − 60` (given
+to Kube-OVN as `kube_ovn.mtu`, output `pod_mtu`) and `mtu_policy.site_mtu` is
+`pod_mtu − 60`. A precondition (`terraform_data.mesh_check`)
 fails the plan when they disagree: `hub_node_ip == infra_mesh.hub_ip`,
-`mesh_interface == infra_mesh.interface`, `pod_mtu <= infra_mesh.mtu - 100`
-(Geneve headroom), every `edges` key and `hub_node` is in `infra_mesh.nodes`,
+`mesh_interface == infra_mesh.interface`, `infra_mesh.mtu >= 1400` (so
+`site_mtu >= 1280`), every `edges` key and `hub_node` is in `infra_mesh.nodes`,
 and `nodes[hub_node].address == hub_node_ip` — `hub_node` is the mesh node
 that owns `hub_node_ip`, so the node pins and Kube-OVN's `MASTER_NODES` land on
 the same host. The hub is not an edge (`hub_node` is no key of `edges`), and with

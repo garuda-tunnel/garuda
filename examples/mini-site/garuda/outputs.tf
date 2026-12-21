@@ -21,6 +21,11 @@ output "mtu_policy" {
   value       = { site_mtu = local.mtu_policy.site_mtu }
 }
 
+output "pod_mtu" {
+  description = "The pod MTU Kube-OVN is given (infra_mesh.mtu - 60); the local-stand e2e output publishes it for the pytest suite."
+  value       = local.pod_mtu
+}
+
 output "egress_deployments" {
   description = "Deployment that owns each ipt_server egress role (edge keys and \"border\"): border-router-<edge> per edge, border-router for the hub border. The local-stand e2e output publishes it for the pytest suite."
   value       = local.egress_deployments

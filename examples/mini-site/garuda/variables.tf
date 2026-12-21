@@ -5,15 +5,16 @@ variable "one_cluster" {
     host mesh the infra unit builds (its output `mesh`, passed here as
     `infra_mesh`). Static values: Kube-OVN and the node pins need them before
     the mesh output is readable, so a precondition fails the plan when they
-    disagree with `infra_mesh` (hub_ip, interface, mtu - 100, edge nodes).
+    disagree with `infra_mesh` (hub_ip, interface, edge nodes). The MTUs are
+    not inputs: the pod MTU and `mtu_policy.site_mtu` are derived from
+    `infra_mesh.mtu` (main.tf).
 
     One bare border-router per edge (`border-router-<edge>`) runs on the hub
     cluster pinned to node `<edge>` (the edge key MUST be that node's k3s
     name, at most 39 characters for Helm's border-router-<edge> release);
     ipt-server, Firezone, wg-hub-ros (when enabled), the hub border-router and the Firezone
     database are pinned to `hub_node`; the hub garuda_k8s runs in Kube-OVN mode
-    (MASTER_NODES = hub_node_ip, IFACE = mesh_interface); `mtu_policy.site_mtu`
-    is pod_mtu; ipt_server egress role `<edge>` resolves to that edge's
+    (MASTER_NODES = hub_node_ip, IFACE = mesh_interface); ipt_server egress role `<edge>` resolves to that edge's
     `ospf_router_id_peer` (its border-router), `border` keeps the hub
     border-router router-id.
 
@@ -25,7 +26,6 @@ variable "one_cluster" {
     hub_node       = string # k3s node name of the hub; edge keys are their node names
     hub_node_ip    = string # Kube-OVN MASTER_NODES (the hub's mesh address)
     mesh_interface = string # Kube-OVN networking.IFACE
-    pod_mtu        = number # 1280..1420 and <= infra_mesh.mtu - 100; becomes mtu_policy.site_mtu
   })
 
   validation {
@@ -46,11 +46,6 @@ variable "one_cluster" {
     condition     = can(regex("^[a-z][a-z0-9]{0,14}$", var.one_cluster.mesh_interface))
     error_message = "one_cluster.mesh_interface must match ^[a-z][a-z0-9]{0,14}$ (a Linux interface name)."
   }
-
-  validation {
-    condition     = var.one_cluster.pod_mtu >= 1280 && var.one_cluster.pod_mtu <= 1420
-    error_message = "one_cluster.pod_mtu must be between 1280 (IPv6 minimum) and 1420 (1500 minus the mesh encapsulation headroom)."
-  }
 }
 
 # --- Host mesh the cluster runs on (infra output `mesh`) ---
@@ -60,8 +55,7 @@ variable "infra_mesh" {
     hub_ip, nodes = { <name> = { address, underlay_ip, underlay_interface } } }.
     node names are `hub` and the edge keys. Checked against one_cluster and
     edges by a precondition (main.tf): hub_node_ip == hub_ip, hub_node is the
-    node with that address, mesh_interface == interface, pod_mtu <= mtu - 100
-    (Geneve headroom), every edges key is a node, and no hub UDP hostPort
+    node with that address, mesh_interface == interface, every edges key is a node, and no hub UDP hostPort
     (hub-ros, Firezone) inside wg_port_block = [first, last]. Only these facts
     are read; the map is `any` because infra adds members (subnet) this unit
     does not use.
@@ -74,11 +68,12 @@ variable "infra_mesh" {
     condition = alltrue([
       can(cidrhost("${var.infra_mesh.hub_ip}/32", 0)),
       can(regex("^[a-z][a-z0-9]{0,14}$", var.infra_mesh.interface)),
-      can(var.infra_mesh.mtu - 100),
+      # 1400 - 60 (Geneve) - 60 (the tunnel servers) leaves the clients 1280.
+      try(var.infra_mesh.mtu >= 1400, false),
       can(var.infra_mesh.wg_port_block[1] - var.infra_mesh.wg_port_block[0]),
       can(keys(var.infra_mesh.nodes)),
     ])
-    error_message = "infra_mesh must be the infra output \"mesh\": hub_ip (IPv4), interface, mtu (number), wg_port_block ([first, last]) and nodes (a map keyed by node name)."
+    error_message = "infra_mesh must be the infra output \"mesh\": hub_ip (IPv4), interface, mtu (at least 1400, so the clients keep 1280), wg_port_block ([first, last]) and nodes (a map keyed by node name)."
   }
 }
 

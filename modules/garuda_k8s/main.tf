@@ -236,6 +236,13 @@ resource "helm_release" "kube_ovn" {
     })
   ]
 
+  # The v1 chart has no MTU value and kube-ovn-cni otherwise takes the IFACE
+  # MTU - 100; --mtu sets the pods, ovn0 and the join subnet to one number.
+  postrender = {
+    binary_path = "sed"
+    args        = ["/^ *- --iface=/{p;s/--iface=.*/--mtu=${var.kube_ovn.mtu}/;}"]
+  }
+
   # The label is what the chart's own ovn-central affinity selects on; the
   # sleep lets the pin be enforced before the release creates the controller pod.
   depends_on = [

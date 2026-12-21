@@ -179,6 +179,7 @@ locals {
     master_node    = var.one_cluster.hub_node
     master_node_ip = var.one_cluster.hub_node_ip
     iface          = var.one_cluster.mesh_interface
+    mtu            = local.pod_mtu
   }
 
   # The database lives on the hub's local-path-retain volume: the hub is one

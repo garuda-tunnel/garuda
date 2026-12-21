@@ -137,14 +137,11 @@ resource "helm_release" "cluster_issuer" {
     ))
   ]
 
-  dynamic "set_sensitive" {
-    for_each = local.rfc2136_enabled ? [1] : []
-    content {
-      name  = "rfc2136.tsigSecret"
-      value = var.rfc2136.tsig_secret
-      type  = "string"
-    }
-  }
+  set_sensitive = local.rfc2136_enabled ? [{
+    name  = "rfc2136.tsigSecret"
+    value = var.rfc2136.tsig_secret
+    type  = "string"
+  }] : []
 
   depends_on = [helm_release.cert_manager]
 }

@@ -223,9 +223,13 @@ To keep, release or remove these addresses later, see
 
 ## Site MTU/MSS policy (`mtu_policy`)
 
-`local.mtu_policy` in `garuda/main.tf` is `{ site_mtu = one_cluster.pod_mtu }`
-(the example: `1280`, at most `infra_mesh.mtu - 100` for the mesh's
-encapsulation headroom). It is the one site-level MTU/MSS setting. Every
+`local.mtu_policy` in `garuda/main.tf` is `{ site_mtu = pod_mtu - 60 }`, where
+`pod_mtu = infra_mesh.mtu - 60` (output `pod_mtu`) is the MTU Kube-OVN is
+given. It is the one site-level MTU/MSS setting, derived from the site's one
+MTU input, `host_mesh.underlay_mtu` (infra; layer table and formulas in the
+[MTU/MSS runbook](../../docs/operations/operator-runbook-mtu-mss-clamping.md)):
+underlay 1460 (a GCP edge) → mesh 1400 → pods 1340 → `site_mtu` 1280; at the
+default 1500: 1440 / 1380 / 1320. Every
 component module takes the same `mtu_policy` object (`site_mtu`, `effective_mtu`,
 `fixed_mss`, `mss_clamp_enabled`, same validation) and derives its own values;
 mini-site passes `mtu_policy = local.mtu_policy` to each of them. Two forms:
@@ -251,11 +255,15 @@ forwarded into a pod whose tunnel egress is narrower, and the pod's frag-needed 
 pod's default route and is dropped by the host as a martian, so UDP PMTUD black-holes; at the tunnel
 MTU the host itself answers with frag-needed.
 
-To change it, edit `local.mtu_policy` and apply. The wireguard, border-router and ipt-server pods roll
+To change it, change `host_mesh.underlay_mtu` in `infra/` (only if the path between the
+nodes is smaller than the unit computes), apply `infra/` then `garuda/` (the runbook's
+"Changing the site MTU"). The wireguard, border-router and ipt-server pods roll
 because their pod templates carry the derived values (env, ConfigMap checksum); a NAD MTU reaches only
 new sandboxes, so the `garuda_guest` of every `border`-attached workload also takes `mtu_policy` as a
 hash-only input (since #216), which rolls Firezone (its MSS is capped by the client MTU and does not
 change). The host's `border` bridge MTU then follows its smallest port by itself; do not set it by hand.
+The Kube-OVN MTU reaches only pods created afterwards, so every pod must be recreated (a maintenance
+window: pods with different MTUs on one network drop each other's full-size packets).
 
 ## Adapting for real deployments
 

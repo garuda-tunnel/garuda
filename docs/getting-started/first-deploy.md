@@ -33,7 +33,10 @@ Replace every placeholder value. In `infra/`:
   paths; `known_hosts_file` is appended by the infra unit's `ssh-keyscan`.
 - `host_mesh` — `hub_mesh_address`, `subnet` and `key_dir` (a stable absolute
   controller directory the mesh keys are written to from state; the keys live
-  in the state, so encrypt it).
+  in the state, so encrypt it). The site's one MTU input,
+  `underlay_mtu` (default 1500, what the internet path between the nodes
+  carries), is optional: a GCP edge lowers it to its NIC MTU (1460) on its own,
+  and every other MTU (mesh, pods, clients' tunnel) is derived from it.
 - `edges` — one entry per edge with `mesh_address` (inside `host_mesh.subnet`,
   unique) and its cloud's sizing: `machine_type`/`region`/`zone` for GCP, or
   `cloud = "yc"` with a `yc = { zone, subnet_id, cores, memory_gb }` object.
@@ -44,7 +47,7 @@ Replace every placeholder value. In `infra/`:
 In `garuda/`:
 
 - `one_cluster` — `hub_node`, `hub_node_ip` (the hub's mesh address),
-  `mesh_interface`, `pod_mtu`.
+  `mesh_interface`.
 - `edges` — one entry per edge keyed by its **k3s node name** (the infra `edges`
   key), carrying only `ospf_router_id_peer`.
 - `backbone_subnet`, `border_subnet`, `firezone_client_subnet`,
@@ -107,9 +110,11 @@ tofu -chdir=examples/mini-site/infra output -json mesh
 ```
 
 `one_cluster` must agree with `infra_mesh`: `hub_node_ip` is `mesh.hub_ip`,
-`mesh_interface` is `mesh.interface`, `pod_mtu <= mesh.mtu - 100`, every
+`mesh_interface` is `mesh.interface`, every
 `edges` key is a key of `mesh.nodes`, and `hub_node` is the mesh node whose
-`address` is `hub_node_ip` (`mesh.nodes[hub_node].address`). With RouterOS
+`address` is `hub_node_ip` (`mesh.nodes[hub_node].address`). No MTU is passed
+here: the pod MTU and `mtu_policy.site_mtu` are derived from `mesh.mtu`
+(`infra_mesh.mtu` must be at least 1400). With RouterOS
 enabled, `hub_ros.listen_port` must be outside `mesh.wg_port_block`. A mismatch fails
 the `garuda/` plan.
 

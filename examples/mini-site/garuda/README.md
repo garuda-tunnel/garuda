@@ -43,8 +43,8 @@ Defaults reproduce the cloud plan. A local stand can turn pieces off:
 | `host_lan_alias` | `"169.254.1.1"` | Next hop of the node's return route, deliberately outside `border_subnet`. Avoid on Calico clusters, where this address is the pod gateway. |
 | `pod_reaper_max_unready` | `null` | `podReaper.maxUnready` override on the cluster: how long a crash-looping unready pod is tolerated before eviction, for example `"600s"`. |
 | `ipt_powerdns_extra_config` | `""` | Raw PowerDNS Recursor YAML drop-in for the ipt-server workload Recursor (`forward_zones_recurse`, `dnssec.negative_trustanchors`); empty adds nothing. |
-| `one_cluster` | required | Static facts of the cluster over the host mesh (Kube-OVN master, interface, pod MTU); checked against `infra_mesh`. Rebuild-only to move to; see "One cluster" below. |
-| `infra_mesh` | required | The infra unit's output `mesh` as-is; the plan fails when it disagrees with `one_cluster` or `edges`. |
+| `one_cluster` | required | Static facts of the cluster over the host mesh (Kube-OVN master, interface); checked against `infra_mesh`. No MTU: the pod MTU and `mtu_policy.site_mtu` are derived from `infra_mesh.mtu` (see "One cluster" below). Rebuild-only to move to. |
+| `infra_mesh` | required | The infra unit's output `mesh` as-is; the plan fails when it disagrees with `one_cluster` or `edges`, or its `mtu` is below 1400. |
 
 The gated resources use `count`; `moved` blocks in `main.tf` keep their state
 addresses (`x` to `x[0]`) so default plans show no destroy/create.
@@ -137,11 +137,10 @@ one_cluster = {
   hub_node       = "hub"         # k3s node name of the hub
   hub_node_ip    = "10.200.0.10" # its mesh address (Kube-OVN MASTER_NODES) = infra_mesh.hub_ip
   mesh_interface = "mesh0"       # Kube-OVN tunnel interface             = infra_mesh.interface
-  pod_mtu        = 1280          # 1280..1420, <= infra_mesh.mtu - 100; becomes mtu_policy.site_mtu
 }
 infra_mesh = { # infra output "mesh", as-is
   interface     = "mesh0"
-  mtu           = 1380
+  mtu           = 1400           # the underlay (1460 with a GCP edge) minus WireGuard's 60
   wg_port_block = [52000, 52255]
   subnet        = "10.200.0.0/24"
   hub_ip        = "10.200.0.10"
@@ -153,9 +152,16 @@ infra_mesh = { # infra output "mesh", as-is
 }
 ```
 
+No MTU is an input here: the pod MTU is `infra_mesh.mtu - 60` (Geneve over
+IPv4), passed to Kube-OVN as `kube_ovn.mtu` and published as output `pod_mtu`;
+`mtu_policy.site_mtu` is `pod_mtu - 60` (the tunnel servers run in pods, so
+their WireGuard packet must fit the pod MTU). With the `infra_mesh` above
+(a GCP edge): pods 1340, `site_mtu` 1280; at the infra default (no GCP edge,
+`mtu` 1440): 1380 / 1320.
+
 A precondition (`terraform_data.mesh_check`) fails the plan when
 `hub_node_ip != infra_mesh.hub_ip`, `mesh_interface != infra_mesh.interface`,
-`pod_mtu > infra_mesh.mtu - 100` (Geneve headroom), a key of `edges` or the
+`infra_mesh.mtu < 1400` (it must leave the clients 1280), a key of `edges` or the
 `hub_node` is not in `infra_mesh.nodes`, `hub_node` is a key of `edges` (the hub
 is not an edge), Firezone's WireGuard port (51620) or — with RouterOS enabled —
 `hub_ros.listen_port` lies inside `infra_mesh.wg_port_block` — a mismatch
@@ -194,8 +200,10 @@ What the topology gives:
   so a plain apply moves the LB pods off the edges of a running site; the
   portal is then served through the hub's address only, not the edge public
   IPs.
-- **Kube-OVN** is the primary CNI (`garuda_k8s.kube_ovn`), and
-  `mtu_policy.site_mtu` is `pod_mtu`. `backbone_subnet` and `border_subnet`
+- **Kube-OVN** is the primary CNI (`garuda_k8s.kube_ovn`): its `mtu`
+  (`infra_mesh.mtu - 60`, the pod MTU) is injected as `--mtu` into
+  kube-ovn-cni (pods, `ovn0` and the join subnet). `mtu_policy.site_mtu` is
+  `pod_mtu - 60`. `backbone_subnet` and `border_subnet`
   must lie outside the Kube-OVN pod/service CIDRs (`10.42.0.0/16`,
   `10.43.0.0/16`).
 - **Host LANs** (`host_lans`): every owner pod shares one cluster and

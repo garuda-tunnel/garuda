@@ -48,10 +48,10 @@ variables {
     de = { ospf_router_id_peer = "198.51.100.33" }
   }
 
-  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
   infra_mesh = {
     interface     = "mesh0"
-    mtu           = 1380
+    mtu           = 1400
     wg_port_block = [52000, 52255]
     subnet        = "10.200.0.0/24"
     hub_ip        = "10.200.0.10"
@@ -165,7 +165,7 @@ run "one_cluster_topology" {
 
   assert {
     condition     = output.mtu_policy.site_mtu == 1280
-    error_message = "one-cluster mode takes site_mtu from one_cluster.pod_mtu"
+    error_message = "site_mtu must be infra_mesh.mtu 1400 - 60 (Geneve) - 60 (the tunnel servers' WireGuard)"
   }
 
   # Host-LAN ConfigMaps are per node: all owner pods share the hub cluster,
@@ -210,7 +210,7 @@ run "one_cluster_topology" {
   }
 
   assert {
-    condition     = jsonencode(local.hub_kube_ovn) == jsonencode({ master_node = "hub", master_node_ip = "10.200.0.10", iface = "mesh0" })
+    condition     = jsonencode(local.hub_kube_ovn) == jsonencode({ master_node = "hub", master_node_ip = "10.200.0.10", iface = "mesh0", mtu = 1340 })
     error_message = "the hub garuda_k8s must run Kube-OVN with the one_cluster master node, IP and interface"
   }
 
@@ -235,10 +235,10 @@ run "service_lb_only_on_the_hub_node" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "k3s-hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+    one_cluster = { hub_node = "k3s-hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
     infra_mesh = {
       interface     = "mesh0"
-      mtu           = 1380
+      mtu           = 1400
       wg_port_block = [52000, 52255]
       subnet        = "10.200.0.0/24"
       hub_ip        = "10.200.0.10"
@@ -374,35 +374,6 @@ run "backbone_timers_without_hub_lan" {
   }
 }
 
-# Validates: pod_mtu outside 1280..1420 is rejected at the trust boundary (the
-# IPv6 minimum below, the mesh encapsulation headroom above).
-# Code: variables.tf::one_cluster validation
-# Assertion: Plan fails on var.one_cluster.
-# Method: Plan with pod_mtu = 1279 and expect the variable validation failure.
-run "one_cluster_rejects_small_pod_mtu" {
-  command = plan
-
-  variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1279 }
-  }
-
-  expect_failures = [var.one_cluster]
-}
-
-# Validates: pod_mtu above 1420 is rejected as well.
-# Code: variables.tf::one_cluster validation
-# Assertion: Plan fails on var.one_cluster with pod_mtu = 1421.
-# Method: Plan and expect the variable validation failure.
-run "one_cluster_rejects_large_pod_mtu" {
-  command = plan
-
-  variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1421 }
-  }
-
-  expect_failures = [var.one_cluster]
-}
-
 # Validates: the hub node name must be usable as a nodeSelector label value
 # (garuda_guest.node contract) and the hub IP must be IPv4 (Kube-OVN
 # MASTER_NODES); both are rejected at the site boundary, not deep in a module.
@@ -413,7 +384,7 @@ run "one_cluster_rejects_bad_hub_node_name" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "Hub_Node", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+    one_cluster = { hub_node = "Hub_Node", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
   }
 
   expect_failures = [var.one_cluster]
@@ -423,7 +394,7 @@ run "one_cluster_rejects_ipv6_hub_node_ip" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "2001:db8::10", mesh_interface = "mesh0", pod_mtu = 1280 }
+    one_cluster = { hub_node = "hub", hub_node_ip = "2001:db8::10", mesh_interface = "mesh0" }
   }
 
   expect_failures = [var.one_cluster]
@@ -433,7 +404,7 @@ run "one_cluster_rejects_bad_mesh_interface" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh-0", pod_mtu = 1280 }
+    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh-0" }
   }
 
   expect_failures = [var.one_cluster]

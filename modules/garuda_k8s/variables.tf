@@ -142,6 +142,7 @@ EOT
     master_node    = string # k3s node name of the hub, e.g. "hub"
     master_node_ip = string # its node IP (mesh address), e.g. "10.200.0.10"
     iface          = string # tunnel interface, e.g. "mesh0"
+    mtu            = number # pod MTU: the iface MTU minus the Geneve headroom
     pod_cidr       = optional(string, "10.42.0.0/16")
     pod_gateway    = optional(string, "10.42.0.1")
     svc_cidr       = optional(string, "10.43.0.0/16")
@@ -158,6 +159,11 @@ EOT
   validation {
     condition     = var.kube_ovn == null || (can(cidrhost("${var.kube_ovn.master_node_ip}/32", 0)) && !strcontains(var.kube_ovn.master_node_ip, ":"))
     error_message = "kube_ovn.master_node_ip must be a valid IPv4 address, e.g. 10.200.0.10 (IPv6 is not supported)."
+  }
+
+  validation {
+    condition     = var.kube_ovn == null || try(floor(var.kube_ovn.mtu) == var.kube_ovn.mtu && var.kube_ovn.mtu >= 1280, false)
+    error_message = "kube_ovn.mtu must be a whole number of at least 1280 (the IPv6 minimum)."
   }
 
   validation {

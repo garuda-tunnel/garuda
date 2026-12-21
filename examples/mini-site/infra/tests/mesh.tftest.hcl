@@ -396,14 +396,14 @@ run "key_files_private" {
 # Code: variables.tf::var.host_mesh, var.edges validation.
 # Assertion: each plan fails on the named variable.
 # Method: One plan per rejection with expect_failures.
-run "rejects_mtu_1441" {
+run "rejects_underlay_mtu_1459" {
   command = plan
 
   variables {
     host_mesh = {
       hub_mesh_address = "10.200.0.10"
       subnet           = "10.200.0.0/24"
-      mtu              = 1441
+      underlay_mtu     = 1459
       key_dir          = "/tmp/mini-site-tests-mesh"
     }
   }
@@ -580,8 +580,8 @@ run "mesh_contract" {
   }
 
   assert {
-    condition     = output.mesh.interface == "mesh0" && output.mesh.mtu == 1380 && output.mesh.wg_port_block == [52000, 52255] && output.mesh.subnet == "10.200.0.0/24"
-    error_message = "mesh defaults must be the stand's: mesh0, 1380, the block [52000, 52255], and the configured subnet"
+    condition     = output.mesh.interface == "mesh0" && output.mesh.mtu == 1400 && output.mesh.wg_port_block == [52000, 52255] && output.mesh.subnet == "10.200.0.0/24"
+    error_message = "mesh defaults must be the stand's: mesh0, 1400 (GCP's 1460 - 60), the block [52000, 52255], and the configured subnet"
   }
 
   assert {
@@ -592,6 +592,42 @@ run "mesh_contract" {
   assert {
     condition     = output.mesh.nodes.hub.underlay_ip == var.proxmox.hub.address && output.mesh.nodes.pt.underlay_ip == module.gcp_edges["pt"].public_ipv4
     error_message = "underlay_ip must be the public address each node is reached on"
+  }
+}
+
+# Validates: without a GCP edge the mesh MTU follows host_mesh.underlay_mtu
+#   (no NIC of the site is smaller), minus WireGuard's 60 bytes.
+# Code: mesh.tf::local.underlay_mtu, local.mesh.mtu.
+# Assertion: a YC-only site with underlay_mtu 1480 gets mesh.mtu 1420.
+# Method: Plan with one yc edge and a lowered underlay_mtu.
+run "mesh_mtu_follows_the_underlay" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      underlay_mtu     = 1480
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+    edges = {
+      ya = {
+        cloud        = "yc"
+        fqdn_prefix  = "ya"
+        mesh_address = "10.200.0.13"
+        yc = {
+          zone      = "ru-central1-d"
+          subnet_id = "b1gfixturesubnet"
+          cores     = 2
+          memory_gb = 4
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.mesh.mtu == 1420
+    error_message = "a site without GCP edges must get mesh.mtu = underlay_mtu - 60 (1420), got ${output.mesh.mtu}"
   }
 }
 

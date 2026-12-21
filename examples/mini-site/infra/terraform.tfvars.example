@@ -52,7 +52,7 @@ api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 # The WireGuard + OSPF host mesh the one k3s cluster runs on (hub = k3s
 # server, edges = agents). Mesh addresses are explicit: one per node inside
 # subnet, never derived, so adding or removing an edge never shifts another
-# node's address. interface (mesh0), mtu (1380) and wg_base_port (52000) have
+# node's address. interface (mesh0), underlay_mtu (1500) and wg_base_port (52000) have
 # defaults. key_dir is a stable absolute controller directory the mesh keys
 # are written to (0600) from state, outside VCS and the terragrunt cache.
 host_mesh = {

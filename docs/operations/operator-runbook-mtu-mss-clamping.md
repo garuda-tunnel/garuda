@@ -52,11 +52,12 @@ load-bearing return clamp is:
 The ipt-server clamp is the **forward-direction** central defense layer; the
 per-WG `iifname` rules cover inbound-initiated flows (defense-in-depth).
 
-**MTU alignment:** the site is one k3s cluster over the host mesh. Its one MTU
-setting is `one_cluster.pod_mtu`, which becomes
-`local.mtu_policy = { site_mtu = one_cluster.pod_mtu }` in
-`examples/mini-site/garuda/main.tf` (at most `infra_mesh.mtu - 100`, the Geneve
-headroom of the mesh; the example uses `pod_mtu = 1280` under `mesh.mtu = 1380`).
+**MTU alignment:** the site's one MTU input is `host_mesh.underlay_mtu` (infra
+unit; §6 derives every other MTU from it). The pod MTU is `infra_mesh.mtu - 60`
+(Kube-OVN is given it explicitly: `kube_ovn.mtu`, garuda output `pod_mtu`) and
+`local.mtu_policy = { site_mtu = pod_mtu - 60 }` in
+`examples/mini-site/garuda/main.tf`: one WireGuard encapsulation below the pod
+MTU, because the tunnel servers (`wg-hub-ros`, `wg-firezone`) run in pods.
 Both sides of the `wg-hub-ros` tunnel (the pod and the
 RouterOS interface) use the site `effective_mtu` (= `site_mtu`). The `border`
 NAD bridge MTU is `effective_mtu` too (since #216). `wg-firezone` is
@@ -69,12 +70,19 @@ Firezone-managed at 1280 (`firezone_client_mtu`).
 
 ## 2. Changing the site MTU
 
-Raise or lower `one_cluster.pod_mtu` (it becomes `local.mtu_policy.site_mtu`;
-it must stay `<= infra_mesh.mtu - 100`) and apply; the pods roll (details in the
-mini-site README linked above). The clamps are part of every component version, so lowering the MTU
-needs no separate wave. Expect a **brief PMTUD churn** as in-flight segments
-re-discover the path MTU; sessions are not dropped (the WireGuard MTU of
-`wg-hub-ros` is per-side independent). Verify with §3 afterwards.
+Change `host_mesh.underlay_mtu` in `infra/` — only when the internet path
+between the nodes is smaller than the value the unit computes on its own
+(`min(underlay_mtu, every edge cloud's NIC MTU)`; GCP 1460, YC 1500) — and
+apply `infra/`, then `garuda/`. The mesh MTU change is applied by the mesh
+role, which then fails naming the link when the underlay does not carry
+`mesh.mtu + 60` bytes with DF to a peer (a peer that answers no ping only gets
+a warning). The Kube-OVN MTU reaches only pods created afterwards: **every
+pod must be recreated** (a maintenance window — pods with different MTUs on
+one network drop each other's full-size packets). The clamps are part of
+every component version, so lowering the MTU needs no separate wave. Expect a
+**brief PMTUD churn** as in-flight segments re-discover the path MTU; sessions
+are not dropped (the WireGuard MTU of `wg-hub-ros` is per-side independent).
+Verify with §3 afterwards.
 
 ---
 
@@ -180,7 +188,7 @@ Per-layer off-switches (pick the smallest action that unblocks):
 | firezone | See the [Firezone MSS clamp runbook](https://github.com/garuda-tunnel/firezone/blob/main/docs/operations/operator-runbook-mss-clamp.md) |
 | wireguard postup | `mtu_policy.mss_clamp_enabled = false` disables the `iifname` fixed-MSS rule; the `oifname` route-PMTU clamp is always present |
 | RouterOS `wg_tik` | delete the manually-added mangle rules (`/ip firewall mangle remove [find comment~"garuda-wg_tik"]`) |
-| MTU alignment | revert `one_cluster.pod_mtu` to the prior value (it becomes `local.mtu_policy.site_mtu`, the one object that feeds the wireguard, RouterOS and `border` NAD values) |
+| MTU alignment | revert `host_mesh.underlay_mtu` in `infra/` to the prior value, apply `infra/` then `garuda/`, recreate every pod (§2): `site_mtu` is derived from `infra_mesh.mtu`, the one object that feeds the wireguard, RouterOS and `border` NAD values |
 
 **Full revert:** downgrade the chart/module via the stand pin (point the pin
 back to the pre-clamp chart/module version and `terragrunt apply`). This reverts
@@ -188,22 +196,39 @@ all layers atomically for that node.
 
 ---
 
-## 6. QUIC math (corrected)
+## 6. MTU layers and QUIC math
 
-An earlier audit note claimed QUIC was at risk via a "double-WG nesting"
-(1192 < 1200). **That is wrong — there is no such nesting in this topology.**
-The WireGuard interface MTU limits the **inner** packet; the encapsulated outer
-packet (inner + 60 WG overhead) travels over the cluster pod network and
-the host mesh / the 1500 underlay
-without fragmentation. WG overhead is applied **once**, to the outer packet — it
-is not subtracted a second time from the inner payload.
+One MTU input per site, `host_mesh.underlay_mtu` (infra unit; default 1500,
+the internet path between the nodes), one 60-byte encapsulation per layer,
+IPv4 everywhere:
 
-Corrected inner QUIC UDP payload (= WG MTU − 28 for IPv4 IP+UDP):
+| Layer | MTU | Encapsulation below it (one per layer, 60 is subtracted per step) |
+|---|---|---|
+| Underlay `U` = `min(underlay_mtu, NIC MTU of every edge cloud)` | 1460 with a GCP edge (GCP 1460, YC 1500; the Proxmox hub reaches the internet at 1500), else 1500 | — |
+| Host mesh (`mesh0`, every `wg-*` link) = `infra_mesh.mtu` | `U − 60` = 1400 / 1440 | WireGuard over IPv4: IP 20 + UDP 8 + WireGuard 32 = 60 |
+| Pods (Kube-OVN `--mtu`: pods, `ovn0`, the join subnet) = garuda output `pod_mtu` | `mesh − 60` = 1340 / 1380 | Geneve over IPv4: IP 20 + UDP 8 + Geneve 8 + OVN option 8 + inner Ethernet 14 = 58 (rounded to 60) |
+| Clients' tunnel `mtu_policy.site_mtu` (every `fixed_mss` = `site_mtu − 40`, the `border` NAD/bridge MTU) | `pod − 60` = 1280 / 1320 | the tunnel servers' WireGuard (`wg-firezone`, `wg-hub-ros` run in pods): 60 |
+
+Garuda requires `infra_mesh.mtu >= 1400`, so `site_mtu >= 1280` (the IPv6
+minimum; QUIC's 1228 fits).
+
+**Why the tunnel servers' outer packet is not fragmented.** The WireGuard
+interface MTU limits the **inner** packet; the encapsulated outer packet is
+inner + 60 (IPv4 + UDP + WireGuard). `site_mtu = pod_mtu − 60` is exactly what
+guarantees that this outer packet fits the pod MTU whole: a full-size client
+packet leaves the tunnel server's pod at `site_mtu + 60 = pod_mtu`, rides the
+mesh as `pod_mtu + 58 <= mesh` (Geneve; 60 is reserved for it) and the
+underlay as `mesh + 60 = U` (WireGuard). WG overhead is applied **once per
+layer**, to the outer packet — it is not subtracted a second time from the
+inner payload, and no layer fragments.
+
+Corrected inner QUIC UDP payload (= WG MTU − 28 for IPv4 IP+UDP), at
+`site_mtu = 1280` (a site with a GCP edge, the local stand's numbers):
 
 | Path / WG MTU | Inner UDP payload | ≥ 1200 floor? |
 |---|---|---|
 | `wg-firezone` 1280 | 1280 − 28 = **1252** | ✓ |
-| `wg-hub-ros` (`site_mtu`, 1280 in the example) | 1280 − 28 = **1252** | ✓ |
+| `wg-hub-ros` (`site_mtu`, 1280) | 1280 − 28 = **1252** | ✓ |
 
 All paths clear the RFC 9000 1200-byte floor. QUIC **works**;
 it is UDP and is never MSS-clamped. The TCP MSS is a TCP value and is NOT

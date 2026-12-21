@@ -51,12 +51,12 @@ variables {
     de = { ospf_router_id_peer = "198.51.100.33" }
   }
 
-  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
 
-  # infra output "mesh" for a hub at 10.200.0.10 on mesh0 (mtu 1380) with two agents.
+  # infra output "mesh" for a hub at 10.200.0.10 on mesh0 (mtu 1400) with two agents.
   infra_mesh = {
     interface     = "mesh0"
-    mtu           = 1380
+    mtu           = 1400
     wg_port_block = [52000, 52255]
     subnet        = "10.200.0.0/24"
     hub_ip        = "10.200.0.10"
@@ -88,7 +88,8 @@ variables {
 # and the cluster is deployed with exactly those facts.
 # Code: main.tf::terraform_data.mesh_check, locals.tf::hub_kube_ovn, main.tf::mtu_policy
 # Assertion: the plan succeeds; Kube-OVN gets the mesh hub address and interface;
-#   site_mtu is one_cluster.pod_mtu; an edge border-router is planned per edge key.
+#   Kube-OVN gets the pod MTU mesh - 60 and site_mtu is mesh - 120 (1340 and
+#   1280 for the mesh's 1400); an edge border-router is planned per edge key.
 # Method: Plan with matching one_cluster and infra_mesh.
 run "mesh_matches" {
   command = plan
@@ -97,7 +98,9 @@ run "mesh_matches" {
     condition = alltrue([
       local.hub_kube_ovn.master_node_ip == var.infra_mesh.hub_ip,
       local.hub_kube_ovn.iface == var.infra_mesh.interface,
-      output.mtu_policy.site_mtu == var.one_cluster.pod_mtu,
+      local.hub_kube_ovn.mtu == 1340,
+      output.pod_mtu == 1340,
+      output.mtu_policy.site_mtu == 1280,
       keys(module.border_router_edge) == ["de", "pt"],
     ])
     error_message = "a one_cluster equal to the infra mesh must deploy Kube-OVN on the mesh hub address and interface with one border-router per edge"
@@ -115,7 +118,7 @@ run "mesh_hub_ip_mismatch" {
   variables {
     infra_mesh = {
       interface     = "mesh0"
-      mtu           = 1380
+      mtu           = 1400
       wg_port_block = [52000, 52255]
       subnet        = "10.200.0.0/24"
       hub_ip        = "10.200.0.20"
@@ -130,19 +133,19 @@ run "mesh_hub_ip_mismatch" {
   expect_failures = [terraform_data.mesh_check]
 }
 
-# Validates: pod_mtu must leave the mesh encapsulation headroom below the mesh
-# MTU; a larger pod MTU would make pods send frames the mesh silently drops.
-# Code: main.tf::terraform_data.mesh_check
-# Assertion: Plan fails on the mesh precondition with pod_mtu > infra_mesh.mtu - 100.
-# Method: Same mesh, pod_mtu = 1280 against mtu = 1379 (1280 > 1279).
+# Validates: a mesh MTU below 1400 is refused: after Geneve and the tunnel
+# servers' WireGuard (60 bytes each) the clients would get less than 1280.
+# Code: variables.tf::infra_mesh validation
+# Assertion: Plan fails on var.infra_mesh.
+# Method: Same mesh with mtu = 1399.
 run "mesh_mtu_too_small" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+    one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
     infra_mesh = {
       interface     = "mesh0"
-      mtu           = 1379
+      mtu           = 1399
       wg_port_block = [52000, 52255]
       subnet        = "10.200.0.0/24"
       hub_ip        = "10.200.0.10"
@@ -154,7 +157,7 @@ run "mesh_mtu_too_small" {
     }
   }
 
-  expect_failures = [terraform_data.mesh_check]
+  expect_failures = [var.infra_mesh]
 }
 
 # Validates: hub_node names the node that owns hub_node_ip. The hub workloads
@@ -168,7 +171,7 @@ run "mesh_hub_node_is_not_the_hub_ip_owner" {
   command = plan
 
   variables {
-    one_cluster = { hub_node = "pt", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+    one_cluster = { hub_node = "pt", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
   }
 
   expect_failures = [terraform_data.mesh_check]
@@ -248,7 +251,7 @@ run "firezone_port_outside_the_mesh_block" {
   variables {
     infra_mesh = {
       interface     = "mesh0"
-      mtu           = 1380
+      mtu           = 1400
       wg_port_block = [51609, 51864]
       subnet        = "10.200.0.0/24"
       hub_ip        = "10.200.0.10"
@@ -274,7 +277,7 @@ run "mesh_missing_edge" {
   variables {
     infra_mesh = {
       interface     = "mesh0"
-      mtu           = 1380
+      mtu           = 1400
       wg_port_block = [52000, 52255]
       subnet        = "10.200.0.0/24"
       hub_ip        = "10.200.0.10"

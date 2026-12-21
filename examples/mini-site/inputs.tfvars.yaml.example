@@ -101,7 +101,7 @@ host_mesh:
   hub_mesh_address: 10.200.0.10
   subnet: 10.200.0.0/24
   interface: mesh0      # default
-  mtu: 1380             # default
+  underlay_mtu: 1500    # default; the site's one MTU input, a GCP edge lowers it to 1460
   wg_base_port: 52000   # default; UDP block 52000-52255
   key_dir: /home/operator/.garuda-stand/mesh
 
@@ -195,14 +195,13 @@ routeros_password: "REPLACE_WITH_SOPS_SECRET"
 # The wrapper fills them; nothing to edit by hand except the static values
 # below, which the plan checks against infra_mesh.
 #
-# Static facts of the cluster (Kube-OVN master, tunnel interface, pod MTU):
-# hub_node_ip = infra_mesh.hub_ip, mesh_interface = infra_mesh.interface,
-# pod_mtu <= infra_mesh.mtu - 100 (the example: 1280 <= 1380 - 100).
+# Static facts of the cluster (Kube-OVN master, tunnel interface):
+# hub_node_ip = infra_mesh.hub_ip, mesh_interface = infra_mesh.interface.
+# The MTUs are derived from host_mesh.underlay_mtu, never set here.
 one_cluster:
   hub_node: hub
   hub_node_ip: 10.200.0.10
   mesh_interface: mesh0
-  pod_mtu: 1280
 
 backbone_subnet: 192.0.2.0/26
 border_subnet: 192.0.2.64/26

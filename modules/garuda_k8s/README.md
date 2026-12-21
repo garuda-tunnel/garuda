@@ -18,7 +18,7 @@ chart at `${path.module}/charts/garuda`.
 | `border_subnet`   | (required)  | CIDR for the `border` NAD's host-local IPAM, e.g. `10.251.0.0/24`. Same no-overlap rule as `backbone_subnet`. |
 | `mtu_policy`      | `{ site_mtu = 1330 }` | Site MTU/MSS policy object, same type/validation as the component modules; `effective_mtu` becomes the `border` NAD's bridge `mtu`. A NAD MTU reaches only new sandboxes: pass the same `mtu_policy` to the `garuda_guest` of every `border`-attached workload (hash-only input), so a change rolls those pods; the host bridge MTU then follows its smallest port by itself. |
 | `install_cni`     | `true`      | When `true`, install Multus from vendored manifests. Set `false` when CNI is pre-installed. |
-| `kube_ovn`        | `null`      | Opt-in Kube-OVN primary CNI for the one-cluster (host mesh) topology, see [Kube-OVN mode](#kube-ovn-mode). `{ master_node, master_node_ip, iface, pod_cidr = "10.42.0.0/16", pod_gateway = "10.42.0.1", svc_cidr = "10.43.0.0/16" }` (`master_node_ip` and `pod_gateway` IPv4; `pod_gateway` inside `pod_cidr`; `pod_cidr` and `svc_cidr` disjoint; `backbone_subnet` and `border_subnet` each outside both). Requires `install_cni = true`. |
+| `kube_ovn`        | `null`      | Opt-in Kube-OVN primary CNI for the one-cluster (host mesh) topology, see [Kube-OVN mode](#kube-ovn-mode). `{ master_node, master_node_ip, iface, mtu, pod_cidr = "10.42.0.0/16", pod_gateway = "10.42.0.1", svc_cidr = "10.43.0.0/16" }` (`master_node_ip` and `pod_gateway` IPv4; `pod_gateway` inside `pod_cidr`; `pod_cidr` and `svc_cidr` disjoint; `backbone_subnet` and `border_subnet` each outside both; `mtu` a whole number ≥ 1280). Requires `install_cni = true`. |
 
 ## Outputs
 
@@ -57,8 +57,11 @@ as the primary CNI before garuda-cni, so all nodes of a site form one
 k3s cluster over the host mesh instead of one cluster per node. `master_node`
 is the k3s node name of the hub, `master_node_ip` its mesh address (Kube-OVN
 `MASTER_NODES`), `iface` the mesh interface the Geneve tunnels run on
-(`networking.IFACE`). The three CIDR fields default to the k3s service CIDRs
-and rarely change.
+(`networking.IFACE`), `mtu` the pod MTU (the mesh interface MTU minus Geneve's
+58 bytes over IPv4), injected as `--mtu` into kube-ovn-cni through a helm
+postrender: it sets the pods, `ovn0` and the join subnet to one number (the
+v1 chart has no MTU value; otherwise kube-ovn-cni takes the `iface` MTU − 100).
+The three CIDR fields default to the k3s service CIDRs and rarely change.
 
 What it adds:
 
@@ -95,7 +98,9 @@ What it adds:
   chart default): the Node label, the controller pin and the chart's own
   `ovn-central` affinity are one value in `main.tf`
   (`local.kube_ovn_master_label`), so a chart bump that changes the default
-  cannot leave the hub unlabelled for it.
+  cannot leave the hub unlabelled for it. A helm postrender adds
+  `--mtu=<kube_ovn.mtu>` right after the chart's `--iface=` argument of
+  kube-ovn-cni (the chart has no value for it).
   The chart is third-party: its `repository`, `chart` and `version` are
   literals in `main.tf`, not selected by `oci_prefix`, and carry no
   `# renovate:` annotation (Renovate's built-in `terraform` manager tracks

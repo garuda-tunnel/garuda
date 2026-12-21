@@ -400,6 +400,7 @@ run "kube_ovn_values_follow_the_spike" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -485,6 +486,7 @@ run "kube_ovn_controller_pin_is_a_map_bound_before_the_release" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -590,6 +592,7 @@ run "kube_ovn_rejects_external_multus" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -604,6 +607,23 @@ run "kube_ovn_rejects_bad_ip" {
       master_node    = "hub"
       master_node_ip = "10.200.0"
       iface          = "mesh0"
+      mtu            = 1340
+    }
+  }
+
+  expect_failures = [var.kube_ovn]
+}
+
+# Below 1280 Kube-OVN pods lose IPv6.
+run "kube_ovn_rejects_small_mtu" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+      mtu            = 1279
     }
   }
 
@@ -619,6 +639,7 @@ run "kube_ovn_rejects_bad_iface" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "Mesh-0"
+      mtu            = 1340
     }
   }
 
@@ -633,6 +654,7 @@ run "kube_ovn_rejects_bad_node_name" {
       master_node    = "Hub_Node"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -649,6 +671,7 @@ run "kube_ovn_rejects_ipv6_master_node_ip" {
       master_node    = "hub"
       master_node_ip = "fd00::1"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -663,6 +686,7 @@ run "kube_ovn_rejects_gateway_outside_pod_cidr" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
       pod_gateway    = "10.99.0.1"
     }
   }
@@ -678,6 +702,7 @@ run "kube_ovn_rejects_pod_and_svc_cidr_overlap" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
       pod_cidr       = "10.42.0.0/16"
       pod_gateway    = "10.42.0.1"
       svc_cidr       = "10.42.128.0/17"
@@ -698,6 +723,7 @@ run "kube_ovn_rejects_backbone_inside_pod_cidr" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -713,6 +739,7 @@ run "kube_ovn_rejects_pod_cidr_inside_border_subnet" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -728,6 +755,7 @@ run "kube_ovn_rejects_backbone_overlapping_svc_cidr" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -744,6 +772,7 @@ run "kube_ovn_accepts_dotted_node_name" {
       master_node    = "hub.example.net"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -761,6 +790,7 @@ run "kube_ovn_rejects_node_name_with_bad_dot" {
       master_node    = "hub..example"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -778,6 +808,7 @@ run "kube_ovn_release_waits_for_pin_propagation" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -801,6 +832,7 @@ run "kube_ovn_cidr_overrides_reach_the_chart" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
       pod_cidr       = "10.142.0.0/16"
       pod_gateway    = "10.142.0.1"
       svc_cidr       = "10.143.0.0/16"
@@ -837,6 +869,7 @@ run "kube_ovn_mode_reaches_the_cni_chart" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 
@@ -873,6 +906,7 @@ run "kube_ovn_mode_reaches_the_garuda_chart" {
       master_node    = "hub"
       master_node_ip = "10.200.0.10"
       iface          = "mesh0"
+      mtu            = 1340
     }
   }
 

@@ -23,7 +23,7 @@ provider "routeros" {
 provider "helm" {
   alias = "hub"
 
-  kubernetes {
+  kubernetes = {
     config_path            = local.hub_kubeconfig_path != "" ? local.hub_kubeconfig_path : null
     host                   = local.hub_kubeconfig_path == "" ? "https://127.0.0.1:0" : null
     cluster_ca_certificate = local.hub_kubeconfig_path == "" ? "" : null

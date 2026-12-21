@@ -8,11 +8,16 @@
 
 locals {
   # renovate: datasource=gitlab-tags depName=garuda/wgmesh
-  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.1.1" }
+  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.2.0" }
 
   # The only NIC of the Proxmox VM (eth0, seen on a live hub), of the GCP
   # instance (ens4) and of the YC VM (eth0): the address the node is reached on.
   underlay_interface = { hub = "eth0", gcp = "ens4", yc = "eth0" }
+
+  # shortcut: the default VPC MTUs (GCP 1460, YC 1500), not read from the
+  # network; a custom VPC with a smaller MTU sets host_mesh.underlay_mtu.
+  underlay_nic_mtu = { gcp = 1460, yc = 1500 }
+  underlay_mtu     = min(var.host_mesh.underlay_mtu, [for e in var.edges : local.underlay_nic_mtu[e.cloud]]...)
 
   # Every mesh node: its mesh address (the k3s node IP), the public address it
   # is reached on and the NIC that address lives on. Mesh addresses are inputs
@@ -59,9 +64,10 @@ locals {
   }
 
   # The mesh facts mini-site/garuda and the e2e suite consume (output "mesh").
+  # mtu: the underlay minus WireGuard over IPv4 (IP 20 + UDP 8 + WireGuard 32).
   mesh = {
     interface     = var.host_mesh.interface
-    mtu           = var.host_mesh.mtu
+    mtu           = local.underlay_mtu - 60
     wg_port_block = [var.host_mesh.wg_base_port, var.host_mesh.wg_base_port + 255]
     subnet        = var.host_mesh.subnet
     hub_ip        = var.host_mesh.hub_mesh_address

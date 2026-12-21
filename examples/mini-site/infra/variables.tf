@@ -398,12 +398,18 @@ variable "host_mesh" {
     contract (output mesh.wg_port_block). key_dir is a stable absolute
     controller directory the node keys and the OSPF key are written to
     (0600) from state, for the collection to read.
+
+    underlay_mtu is the site's one MTU input: what the internet path between
+    the nodes carries (1500 by default). The smaller NIC MTU of an edge cloud
+    (GCP 1460) lowers it on its own; every other MTU is derived from it
+    (output mesh.mtu here, the pod MTU and mtu_policy.site_mtu in
+    mini-site/garuda).
   EOT
   type = object({
     hub_mesh_address = string
     subnet           = string
     interface        = optional(string, "mesh0")
-    mtu              = optional(number, 1380)
+    underlay_mtu     = optional(number, 1500)
     wg_base_port     = optional(number, 52000)
     key_dir          = string
   })
@@ -413,10 +419,12 @@ variable "host_mesh" {
     error_message = "host_mesh.subnet must be a valid CIDR and hub_mesh_address an IPv4 address inside it."
   }
 
-  # 1440 + WireGuard's 60 bytes fit GCP's 1460.
+  # Three 60-byte encapsulations sit below the clients' tunnel MTU (mesh
+  # WireGuard, Geneve, the tunnel servers' WireGuard): 1460 keeps it at 1280,
+  # the IPv6 minimum; above 1500 the internet path no longer carries it.
   validation {
-    condition     = can(regex("^[a-z][a-z0-9]{0,14}$", var.host_mesh.interface)) && var.host_mesh.mtu >= 1280 && var.host_mesh.mtu <= 1440
-    error_message = "host_mesh.interface must match ^[a-z][a-z0-9]{0,14}$ and mtu must be 1280 to 1440 (WireGuard adds 60 bytes on the wire)."
+    condition     = can(regex("^[a-z][a-z0-9]{0,14}$", var.host_mesh.interface)) && var.host_mesh.underlay_mtu >= 1460 && var.host_mesh.underlay_mtu <= 1500
+    error_message = "host_mesh.interface must match ^[a-z][a-z0-9]{0,14}$ and underlay_mtu must be 1460 to 1500 (three 60-byte encapsulations must leave the clients' tunnel MTU at 1280 or more)."
   }
 
   validation {

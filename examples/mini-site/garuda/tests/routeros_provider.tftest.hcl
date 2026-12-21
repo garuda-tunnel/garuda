@@ -33,10 +33,10 @@ variables {
   base_domain            = "example.net"
   # No edges: the mesh holds the hub only (a RouterOS-only site).
   edges       = {}
-  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0", pod_mtu = 1280 }
+  one_cluster = { hub_node = "hub", hub_node_ip = "10.200.0.10", mesh_interface = "mesh0" }
   infra_mesh = {
     interface     = "mesh0"
-    mtu           = 1380
+    mtu           = 1400
     wg_port_block = [52000, 52255]
     subnet        = "10.200.0.0/24"
     hub_ip        = "10.200.0.10"
