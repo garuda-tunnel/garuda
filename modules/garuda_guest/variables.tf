@@ -99,7 +99,7 @@ variable "mtu" {
 }
 
 variable "mtu_policy" {
-  description = "Site MTU/MSS policy, same object as the component modules take. Hash-only input for guests that attach `border`: no annotation is emitted, but a change of the derived effective_mtu rolls the pods, because the border NAD's MTU reaches only new sandboxes and not every component carries it in its pod template (firezone caps its MSS by firezone_client_mtu). null for guests that do not attach border."
+  description = "Site MTU/MSS policy, same object as the component modules take. Hash-only input for guests that attach `border`: no annotation is emitted, but a change of the derived effective_mtu rolls the pods, because the border NAD's MTU reaches only new sandboxes and not every component carries it in its pod template. null for guests that do not attach border."
   type = object({
     site_mtu          = optional(number)
     effective_mtu     = optional(number)

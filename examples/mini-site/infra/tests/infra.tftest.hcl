@@ -533,17 +533,17 @@ run "edges_reject_reserved_slug_client" {
 #   keyscan targets including the client; hub host/generation from the Proxmox
 #   VM, edge hosts/generations from the GCP instances; qemu-guest-agent on the
 #   hub alone.
-# Method: Plan with mock providers. Asserts the wiring map (output.test_k3s_bootstrap_nodes), not module inputs: OpenTofu tests cannot reference module call arguments.
+# Method: Plan with mock providers. Asserts the wiring map (local.k3s_nodes), not module inputs: OpenTofu tests cannot reference module call arguments.
 run "bootstrap_host_step_wiring" {
   command = plan
 
   assert {
-    condition     = length(keys(output.test_k3s_bootstrap_nodes)) == 3
+    condition     = length(keys(local.k3s_nodes)) == 3
     error_message = "exactly three cluster nodes: hub + one per edge"
   }
 
   assert {
-    condition     = !contains(keys(output.test_k3s_bootstrap_nodes), "client")
+    condition     = !contains(keys(local.k3s_nodes), "client")
     error_message = "the test client must not be bootstrapped with k3s"
   }
 
@@ -558,32 +558,32 @@ run "bootstrap_host_step_wiring" {
   }
 
   assert {
-    condition     = output.test_k3s_bootstrap_nodes.hub.host == var.proxmox.hub.address
+    condition     = local.k3s_nodes.hub.host == var.proxmox.hub.address
     error_message = "hub bootstrap host must be the Proxmox hub address"
   }
 
   assert {
-    condition     = output.test_k3s_bootstrap_nodes.hub.host_generation == proxmox_virtual_environment_vm.hub.id
+    condition     = local.k3s_nodes.hub.host_generation == proxmox_virtual_environment_vm.hub.id
     error_message = "hub host_generation must be the hub VM id (recreate re-bootstraps the hub)"
   }
 
   assert {
-    condition     = length(output.test_k3s_bootstrap_nodes.hub.extra_packages) == 1 && output.test_k3s_bootstrap_nodes.hub.extra_packages[0] == "qemu-guest-agent"
+    condition     = length(local.k3s_nodes.hub.extra_packages) == 1 && local.k3s_nodes.hub.extra_packages[0] == "qemu-guest-agent"
     error_message = "the Proxmox hub must install qemu-guest-agent (no custom cloud-init on Proxmox)"
   }
 
   assert {
-    condition     = alltrue([for k in ["pt", "de"] : output.test_k3s_bootstrap_nodes[k].host == module.gcp_edges[k].public_ipv4])
+    condition     = alltrue([for k in ["pt", "de"] : local.k3s_nodes[k].host == module.gcp_edges[k].public_ipv4])
     error_message = "edge bootstrap hosts must be the edge public IPv4s"
   }
 
   assert {
-    condition     = alltrue([for k in ["pt", "de"] : output.test_k3s_bootstrap_nodes[k].host_generation == module.gcp_edges[k].instance_id])
+    condition     = alltrue([for k in ["pt", "de"] : local.k3s_nodes[k].host_generation == module.gcp_edges[k].instance_id])
     error_message = "edge host_generation must be its numeric GCP instance id"
   }
 
   assert {
-    condition     = alltrue([for k in ["pt", "de"] : length(output.test_k3s_bootstrap_nodes[k].extra_packages) == 0])
+    condition     = alltrue([for k in ["pt", "de"] : length(local.k3s_nodes[k].extra_packages) == 0])
     error_message = "GCP edges must not install qemu-guest-agent (guest agent ships with the image)"
   }
 }
@@ -601,12 +601,12 @@ run "operator_keys_authorized_on_every_node" {
   command = plan
 
   assert {
-    condition     = toset(keys(output.test_k3s_host_vars)) == toset(["hub", "pt", "de"])
+    condition     = toset(keys(local.k3s_host_vars)) == toset(["hub", "pt", "de"])
     error_message = "the host step must run on the hub and both edges"
   }
 
   assert {
-    condition = alltrue([for name, v in output.test_k3s_host_vars :
+    condition = alltrue([for name, v in local.k3s_host_vars :
       length(v.authorized_keys) == 2 &&
       v.authorized_keys[0] == trimspace(file("tests/ssh_public_key.pub")) &&
       v.authorized_keys[1] == "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample operator@example"
@@ -615,7 +615,7 @@ run "operator_keys_authorized_on_every_node" {
   }
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : !anytrue([for k in v.authorized_keys : strcontains(k, "operator:")])])
+    condition     = alltrue([for name, v in local.k3s_host_vars : !anytrue([for k in v.authorized_keys : strcontains(k, "operator:")])])
     error_message = "the cloud metadata `username:` prefix must be stripped (the access role adds the key to the admin user)"
   }
 }
@@ -633,7 +633,7 @@ run "operator_keys_empty_defaults_to_stand_key_only" {
   }
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.authorized_keys == [trimspace(file("tests/ssh_public_key.pub"))]])
+    condition     = alltrue([for name, v in local.k3s_host_vars : v.authorized_keys == [trimspace(file("tests/ssh_public_key.pub"))]])
     error_message = "empty operator_ssh_keys must leave only the stand key on every node"
   }
 }

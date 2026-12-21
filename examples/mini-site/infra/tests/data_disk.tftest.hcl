@@ -160,27 +160,27 @@ run "data_disk_step_wiring" {
   command = plan
 
   assert {
-    condition     = toset(keys(output.test_k3s_data_disk)) == toset(["hub"])
+    condition     = toset(keys(local.k3s_data_disk)) == toset(["hub"])
     error_message = "the data disk step must run on the hub alone (no edge and not the client has a data disk)"
   }
 
   assert {
-    condition     = output.test_k3s_data_disk.hub.vars.data_disk_device == "/dev/disk/by-id/virtio-garuda-data"
+    condition     = local.k3s_data_disk.hub.vars.data_disk_device == "/dev/disk/by-id/virtio-garuda-data"
     error_message = "the data disk step must mount the disk by its serial's by-id path (a virtio device name is not stable)"
   }
 
   assert {
-    condition     = !contains(keys(output.test_k3s_data_disk.hub.vars), "data_disk_mount") && !contains(keys(output.test_k3s_data_disk.hub.vars), "data_disk_fstype")
+    condition     = !contains(keys(local.k3s_data_disk.hub.vars), "data_disk_mount") && !contains(keys(local.k3s_data_disk.hub.vars), "data_disk_fstype")
     error_message = "the data disk must use the collection defaults: mounted at /var/lib/rancher/k3s (where k3s and local-path put the database), ext4"
   }
 
   assert {
     condition = alltrue([
-      output.test_k3s_data_disk.hub.hosts.hub.address == var.proxmox.hub.address,
-      output.test_k3s_data_disk.hub.hosts.hub.user == "garuda",
-      output.test_k3s_data_disk.hub.hosts.hub.ssh_private_key_file == abspath(pathexpand(var.ssh_private_key_file)),
-      output.test_k3s_data_disk.hub.generation == proxmox_virtual_environment_vm.hub.id,
-      output.test_k3s_data_disk.hub.generation == output.test_k3s_bootstrap_nodes.hub.host_generation,
+      local.k3s_hosts.hub.address == var.proxmox.hub.address,
+      local.k3s_hosts.hub.user == "garuda",
+      local.k3s_hosts.hub.ssh_private_key_file == abspath(pathexpand(var.ssh_private_key_file)),
+      local.k3s_data_disk.hub.host_generation == proxmox_virtual_environment_vm.hub.id,
+      local.k3s_data_disk.hub.host_generation == local.k3s_nodes.hub.host_generation,
     ])
     error_message = "the data disk step must reach the hub like the host step: hub address, user garuda, stand key by path, rerun on a rebuilt hub"
   }
@@ -368,7 +368,7 @@ run "defaults_unchanged" {
   }
 
   assert {
-    condition     = length(keys(output.test_k3s_data_disk)) == 0
+    condition     = length(keys(local.k3s_data_disk)) == 0
     error_message = "without data_disk_gb no data disk step must be planned"
   }
 }

@@ -60,11 +60,11 @@ unit; §6 derives every other MTU from it). The pod MTU is `infra_mesh.mtu - 60`
 MTU, because the tunnel servers (`wg-hub-ros`, `wg-firezone`) run in pods.
 Both sides of the `wg-hub-ros` tunnel (the pod and the
 RouterOS interface) use the site `effective_mtu` (= `site_mtu`). The `border`
-NAD bridge MTU is `effective_mtu` too (since #216). `wg-firezone` is
-Firezone-managed at 1280 (`firezone_client_mtu`).
+NAD bridge MTU is `effective_mtu` too (since #216). `wg-firezone` and the
+client configs Firezone generates use `effective_mtu` too (firezone >= 6.0.0).
 
-**Fixed MSS = `site_mtu - 40`** (1240 at 1280); Firezone caps it at
-`firezone_client_mtu - 40` = 1240 (≥ QUIC's RFC 9000 1200-byte floor).
+**Fixed MSS = `site_mtu - 40`** (1240 at 1280, ≥ QUIC's RFC 9000 1200-byte
+floor), Firezone included.
 
 ---
 

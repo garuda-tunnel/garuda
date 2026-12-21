@@ -156,17 +156,17 @@ run "one_cluster_modules" {
   command = plan
 
   assert {
-    condition     = toset(keys(output.test_k3s_bootstrap_nodes)) == toset(["de", "hub", "pt"]) && toset(keys(output.mesh.nodes)) == toset(["de", "hub", "pt"])
+    condition     = toset(keys(local.k3s_nodes)) == toset(["de", "hub", "pt"]) && toset(keys(output.mesh.nodes)) == toset(["de", "hub", "pt"])
     error_message = "the host step and the mesh must run on the hub and on every edge, and on nobody else"
   }
 
   assert {
-    condition     = output.test_k3s_bootstrap_nodes.hub.node_type == "initial" && alltrue([for k in ["pt", "de"] : output.test_k3s_bootstrap_nodes[k].node_type == "agent"])
+    condition     = local.k3s_nodes.hub.node_type == "initial" && alltrue([for k in ["pt", "de"] : local.k3s_nodes[k].node_type == "agent"])
     error_message = "the hub must be the initial server and every edge an agent joining it (one cluster, none per node)"
   }
 
   assert {
-    condition     = !contains(keys(output.mesh.nodes), "client") && !contains(keys(output.test_k3s_bootstrap_nodes), "client")
+    condition     = !contains(keys(output.mesh.nodes), "client") && !contains(keys(local.k3s_nodes), "client")
     error_message = "the client VM is not a cluster node and must be neither in the mesh nor bootstrapped"
   }
 }
@@ -223,7 +223,7 @@ run "mesh_addresses_survive_edge_removal" {
   }
 
   assert {
-    condition     = toset(keys(output.test_k3s_bootstrap_nodes)) == toset(["hub", "pt"])
+    condition     = toset(keys(local.k3s_nodes)) == toset(["hub", "pt"])
     error_message = "the remaining edge alone is a cluster node beside the hub"
   }
 }
@@ -243,7 +243,7 @@ run "links_are_full_mesh_with_d6_ports" {
   command = plan
 
   assert {
-    condition = one([for l in output.test_mesh_links.hub : l if l.peer == "pt"]) == {
+    condition = one([for l in local.mesh_links.hub : l if l.peer == "pt"]) == {
       peer            = "pt"
       peer_address    = "10.200.0.11"
       peer_public_key = "pt-public-key"
@@ -255,7 +255,7 @@ run "links_are_full_mesh_with_d6_ports" {
 
   assert {
     condition = alltrue([
-      for name, links in output.test_mesh_links :
+      for name, links in local.mesh_links :
       length(links) == length(output.mesh.nodes) - 1 &&
       toset([for l in links : l.peer]) == toset([for k in keys(output.mesh.nodes) : k if k != name])
     ])
@@ -264,9 +264,9 @@ run "links_are_full_mesh_with_d6_ports" {
 
   assert {
     condition = alltrue(flatten([
-      for a, links in output.test_mesh_links : [
+      for a, links in local.mesh_links : [
         for l in links : [
-          for back in output.test_mesh_links[l.peer] :
+          for back in local.mesh_links[l.peer] :
           l.endpoint == "${output.mesh.nodes[l.peer].underlay_ip}:${back.listen_port}" &&
           back.endpoint == "${output.mesh.nodes[a].underlay_ip}:${l.listen_port}"
           if back.peer == a
@@ -323,10 +323,10 @@ run "adding_an_edge_keeps_existing_links" {
   }
 
   assert {
-    condition = toset([for l in output.test_mesh_links.hub : "${l.peer}/${l.listen_port}/${l.endpoint}" if l.peer != "ya"]) == toset([
+    condition = toset([for l in local.mesh_links.hub : "${l.peer}/${l.listen_port}/${l.endpoint}" if l.peer != "ya"]) == toset([
       "pt/52011/203.0.113.11:52010",
       "de/52012/203.0.113.12:52010",
-      ]) && toset([for l in output.test_mesh_links.pt : "${l.peer}/${l.listen_port}/${l.endpoint}" if l.peer != "ya"]) == toset([
+      ]) && toset([for l in local.mesh_links.pt : "${l.peer}/${l.listen_port}/${l.endpoint}" if l.peer != "ya"]) == toset([
       "hub/52010/${var.proxmox.hub.address}:52011",
       "de/52012/203.0.113.12:52011",
     ])
@@ -334,7 +334,7 @@ run "adding_an_edge_keeps_existing_links" {
   }
 
   assert {
-    condition     = one([for l in output.test_mesh_links.hub : l.listen_port if l.peer == "ya"]) == 52013
+    condition     = one([for l in local.mesh_links.hub : l.listen_port if l.peer == "ya"]) == 52013
     error_message = "the new edge gets its own port on every existing node"
   }
 }
@@ -350,7 +350,7 @@ run "edge_ingress_is_wireguard_only" {
 
   assert {
     condition = toset([
-      for r in output.test_edge_ingress_ports.pt : "${lower(r.protocol)}/${try(r.port, "any")}"
+      for r in local.edge_ingress_ports.pt : "${lower(r.protocol)}/${try(r.port, "any")}"
     ]) == toset(["tcp/22", "udp/52010", "udp/52012", "icmp/any"])
     error_message = "pt must accept exactly SSH, UDP 52010 (hub) and 52012 (de), and ICMP"
   }
@@ -376,7 +376,7 @@ run "base_port_moves_the_block" {
   }
 
   assert {
-    condition     = output.mesh.wg_port_block == [53000, 53255] && one([for l in output.test_mesh_links.hub : l.listen_port if l.peer == "pt"]) == 53011
+    condition     = output.mesh.wg_port_block == [53000, 53255] && one([for l in local.mesh_links.hub : l.listen_port if l.peer == "pt"]) == 53011
     error_message = "wg_base_port 53000 must give the block [53000, 53255] and ports from 53000"
   }
 }
@@ -388,7 +388,7 @@ run "key_files_private" {
   command = plan
 
   assert {
-    condition     = output.test_mesh_key_files == { hub = "0600", pt = "0600", de = "0600", ospf = "0600" }
+    condition     = merge({ for k, f in local_sensitive_file.mesh_key : k => f.file_permission }, { ospf = local_sensitive_file.ospf_key.file_permission }) == { hub = "0600", pt = "0600", de = "0600", ospf = "0600" }
     error_message = "every controller key file must be 0600"
   }
 }
@@ -606,12 +606,12 @@ run "yc_edge_in_mesh" {
   }
 
   assert {
-    condition     = toset([for l in output.test_mesh_links.hub : l.endpoint]) == toset(["203.0.113.11:52010", "203.0.113.13:52010"]) && contains([for l in output.test_mesh_links.pt : l.endpoint], "203.0.113.13:52011")
+    condition     = toset([for l in local.mesh_links.hub : l.endpoint]) == toset(["203.0.113.11:52010", "203.0.113.13:52010"]) && contains([for l in local.mesh_links.pt : l.endpoint], "203.0.113.13:52011")
     error_message = "the hub and the GCP edge must dial the YC edge's public address"
   }
 
   assert {
-    condition     = toset([for l in output.test_mesh_links.ya : l.endpoint]) == toset(["${var.proxmox.hub.address}:52013", "203.0.113.11:52013"])
+    condition     = toset([for l in local.mesh_links.ya : l.endpoint]) == toset(["${var.proxmox.hub.address}:52013", "203.0.113.11:52013"])
     error_message = "the YC edge must dial the hub address and the GCP edge's public address, never its own"
   }
 
@@ -621,7 +621,7 @@ run "yc_edge_in_mesh" {
   }
 
   assert {
-    condition     = toset(keys(output.test_k3s_bootstrap_nodes)) == toset(["hub", "pt", "ya"]) && output.test_k3s_bootstrap_nodes.ya.host == "203.0.113.13"
+    condition     = toset(keys(local.k3s_nodes)) == toset(["hub", "pt", "ya"]) && local.k3s_nodes.ya.host == "203.0.113.13"
     error_message = "the YC edge must be bootstrapped as a cluster node at its public IPv4"
   }
 }
@@ -718,22 +718,22 @@ run "hub_k3s_config" {
   command = plan
 
   assert {
-    condition     = toset(output.test_k3s_config.hub["tls-san"]) == toset(["${var.hub_fqdn_prefix}.${var.base_domain}", var.proxmox.hub.address, "10.200.0.10"])
+    condition     = toset(local.k3s_config.hub["tls-san"]) == toset(["${var.hub_fqdn_prefix}.${var.base_domain}", var.proxmox.hub.address, "10.200.0.10"])
     error_message = "the hub must serve the API on its FQDN, its public address and its mesh address"
   }
 
   assert {
-    condition     = output.test_k3s_config.hub["advertise-address"] == "10.200.0.10" && output.test_k3s_config.hub["flannel-backend"] == "none" && output.test_k3s_config.hub["disable-network-policy"] == true
+    condition     = local.k3s_config.hub["advertise-address"] == "10.200.0.10" && local.k3s_config.hub["flannel-backend"] == "none" && local.k3s_config.hub["disable-network-policy"] == true
     error_message = "the hub must advertise its mesh address and run no CNI (garuda installs Kube-OVN)"
   }
 
   assert {
-    condition     = alltrue([for name, cfg in output.test_k3s_config : cfg["node-name"] == name && cfg["node-ip"] == output.mesh.nodes[name].address])
+    condition     = alltrue([for name, cfg in local.k3s_config : cfg["node-name"] == name && cfg["node-ip"] == output.mesh.nodes[name].address])
     error_message = "every node must be named after its key and use its mesh address as node-ip"
   }
 
   assert {
-    condition     = alltrue([for k in ["pt", "de"] : !contains(keys(output.test_k3s_config[k]), "advertise-address") && !contains(keys(output.test_k3s_config[k]), "tls-san")])
+    condition     = alltrue([for k in ["pt", "de"] : !contains(keys(local.k3s_config[k]), "advertise-address") && !contains(keys(local.k3s_config[k]), "tls-san")])
     error_message = "server-only keys belong to the hub alone"
   }
 }
@@ -753,18 +753,18 @@ run "host_step_firewall_trusts_mesh" {
   command = plan
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.node_trusted_cidrs == [var.host_mesh.subnet]])
+    condition     = alltrue([for name, v in local.k3s_host_vars : v.node_trusted_cidrs == [var.host_mesh.subnet]])
     error_message = "every node's managed firewall must trust the mesh subnet as peer nodes"
   }
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : toset(v.cluster_cidrs) == toset(concat(var.cluster_cidrs, ["100.64.0.0/16"]))])
+    condition     = alltrue([for name, v in local.k3s_host_vars : toset(v.cluster_cidrs) == toset(concat(var.cluster_cidrs, ["100.64.0.0/16"]))])
     error_message = "every node must trust the configured cluster CIDRs plus the Kube-OVN join CIDR 100.64.0.0/16"
   }
 
   assert {
-    condition = toset(keys(output.test_k3s_host_vars)) == toset(keys(output.mesh.nodes)) && alltrue([
-      for name, v in output.test_k3s_host_vars : v.sysctls == {
+    condition = toset(keys(local.k3s_host_vars)) == toset(keys(output.mesh.nodes)) && alltrue([
+      for name, v in local.k3s_host_vars : v.sysctls == {
         "net.ipv4.ip_forward"         = "1"
         "net.ipv4.conf.all.rp_filter" = "0"
       }
@@ -773,7 +773,7 @@ run "host_step_firewall_trusts_mesh" {
   }
 
   assert {
-    condition     = alltrue([for name, v in output.test_k3s_host_vars : v.bootstrap_user == "ubuntu" && v.firewall_mode == "managed"])
+    condition     = alltrue([for name, v in local.k3s_host_vars : v.bootstrap_user == "ubuntu" && v.firewall_mode == "managed"])
     error_message = "the host step must keep the mini-site mechanics: bootstrap_user ubuntu, managed firewall"
   }
 }

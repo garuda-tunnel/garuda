@@ -140,7 +140,7 @@ run "no_client" {
   }
 
   assert {
-    condition     = toset(keys(output.test_k3s_bootstrap_nodes)) == toset(["hub", "pt"])
+    condition     = toset(keys(local.k3s_nodes)) == toset(["hub", "pt"])
     error_message = "without a client the host step must still reach the hub and every edge"
   }
 
@@ -199,7 +199,7 @@ run "client_present_unchanged" {
   }
 
   assert {
-    condition     = !contains(keys(output.test_k3s_bootstrap_nodes), "client")
+    condition     = !contains(keys(local.k3s_nodes), "client")
     error_message = "the client must still not be bootstrapped with k3s"
   }
 
@@ -252,7 +252,7 @@ run "defaults_unchanged" {
   }
 
   assert {
-    condition     = toset(keys(output.test_k3s_bootstrap_nodes)) == toset(["hub", "pt"])
+    condition     = toset(keys(local.k3s_nodes)) == toset(["hub", "pt"])
     error_message = "an omitted client must not change the host step"
   }
 }
