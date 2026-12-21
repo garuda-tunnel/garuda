@@ -8,7 +8,7 @@
 
 locals {
   # renovate: datasource=gitlab-tags depName=garuda/wgmesh
-  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.0.3" }
+  wgmesh_collection = { source = "git+${var.sources_prefix}/wgmesh.git", ref = "v1.1.0" }
 
   # The only NIC of the Proxmox VM (eth0, seen on a live hub), of the GCP
   # instance (ens4) and of the YC VM (eth0): the address the node is reached on.
@@ -164,6 +164,8 @@ module "wgmesh" {
     mesh_ospf_key_sha256  = nonsensitive(sha256(random_password.ospf.result))
     mesh_private_key_file = local_sensitive_file.mesh_key[each.key].filename
     mesh_ospf_key_file    = local_sensitive_file.ospf_key.filename
+    # A longer transmit queue for WireGuard's bursts (the collection's default).
+    mesh_underlay_interface = each.value.underlay_interface
   }
 }
 

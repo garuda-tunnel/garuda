@@ -129,7 +129,10 @@ Every entry of `edges` is built on one cloud, chosen by `cloud`:
 
 - `cloud = "gcp"` (the default — existing GCP-only sites keep working):
   `machine_type`, `region` and `zone` are required; `gcp` and
-  `gcp_credentials_json` must be set.
+  `gcp_credentials_json` must be set. Changing `machine_type` stops and
+  starts the edge (a reboot; the static address and the boot disk stay).
+  Shared-core types (`e2-micro`, `e2-small`, `e2-medium`) sustain only part
+  of a vCPU and limit the mesh's WireGuard crypto.
 - `cloud = "yc"`: the `yc` object is required — `zone`, `subnet_id` (an
   existing subnet of an existing YC VPC; this unit creates no network),
   `cores`, `memory_gb`, optional `core_fraction` (`100`). `var.yc`
@@ -214,6 +217,7 @@ What that gives:
 | Host settings | The host step sets `net.ipv4.ip_forward = 1` (transit) and `net.ipv4.conf.all.rp_filter = 0`; the collection relaxes only its links. |
 | Keys | `wireguard_asymmetric_key` per node and a 16-character `random_password` for OSPF, in state; written `0600` under `host_mesh.key_dir` for the collection, which writes them only into the netplan file (`0600`) and `frr.conf` (`frr:frr 0640`). Rotate with `-replace`, as a planned mesh change under AR-0001: a node's links (its WireGuard key) or every adjacency (the one OSPF key) are down until every node is applied. |
 | MTU | 1380 on `mesh0` and every link (1440 on the wire); pods get 1280. |
+| Underlay queue | The collection sets the underlay NIC's transmit queue to 10000 (now and at every boot, by a udev rule): WireGuard hands encrypted packets to the NIC in bursts that overflow the default 1000. |
 
 ### Ports
 

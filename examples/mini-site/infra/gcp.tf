@@ -36,6 +36,10 @@ module "gcp_edges" {
 
   external_address = google_compute_address.edge[each.key]
 
+  # A machine_type change stops and starts the edge (a reboot) instead of failing;
+  # the static address and the boot disk stay.
+  allow_stopping_for_update = true
+
   # Edges serve the internet only SSH, their WireGuard mesh ports and ICMP
   # (mesh.tf::local.edge_ingress_ports); not default_ingress, which would also
   # open TCP 80/443 (served on the hub only since v2.1.3) and all of UDP.
