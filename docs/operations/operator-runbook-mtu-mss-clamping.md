@@ -70,10 +70,16 @@ Firezone-managed at 1280 (`firezone_client_mtu`).
 
 ## 2. Changing the site MTU
 
-Change `host_mesh.underlay_mtu` in `infra/` — only when the internet path
-between the nodes is smaller than the value the unit computes on its own
-(`min(underlay_mtu, every edge cloud's NIC MTU)`; GCP 1460, YC 1500) — and
-apply `infra/`, then `garuda/`. The mesh MTU change is applied by the mesh
+Change `host_mesh.underlay_mtu` in `infra/` — when the internet path between
+the nodes is smaller, or before adding the first edge whose cloud NIC MTU is
+below it (GCP 1460, YC 1500; the infra plan fails until it fits) — and apply
+`infra/`, then `garuda/`. It changes every MTU of the site, so it is a planned
+mesh change under [AR-0001](../decisions/AR-0001-host-mesh-maintenance.md):
+move user traffic (the RouterOS LAN to the backup hub, see its distances) and
+the controller's own egress off the site first. Nodes are reconfigured one by
+one; until all of them carry the new MTU, OSPF refuses adjacencies across the
+mismatch and the mesh splits, cutting a controller that egresses through the
+site off the remaining nodes (seen on 2026-12-21, #232). The mesh MTU change is applied by the mesh
 role, which then fails naming the link when the underlay does not carry
 `mesh.mtu + 60` bytes with DF to a peer (a peer that answers no ping only gets
 a warning). The Kube-OVN MTU reaches only pods created afterwards: **every
@@ -204,7 +210,7 @@ IPv4 everywhere:
 
 | Layer | MTU | Encapsulation below it (one per layer, 60 is subtracted per step) |
 |---|---|---|
-| Underlay `U` = `min(underlay_mtu, NIC MTU of every edge cloud)` | 1460 with a GCP edge (GCP 1460, YC 1500; the Proxmox hub reaches the internet at 1500), else 1500 | — |
+| Underlay `U` = `underlay_mtu`, at most the NIC MTU of every edge cloud (the plan fails otherwise) | 1460 with a GCP edge (GCP 1460, YC 1500; the Proxmox hub reaches the internet at 1500), else up to 1500 | — |
 | Host mesh (`mesh0`, every `wg-*` link) = `infra_mesh.mtu` | `U − 60` = 1400 / 1440 | WireGuard over IPv4: IP 20 + UDP 8 + WireGuard 32 = 60 |
 | Pods (Kube-OVN `--mtu`: pods, `ovn0`, the join subnet) = garuda output `pod_mtu` | `mesh − 60` = 1340 / 1380 | Geneve over IPv4: IP 20 + UDP 8 + Geneve 8 + OVN option 8 + inner Ethernet 14 = 58 (rounded to 60) |
 | Clients' tunnel `mtu_policy.site_mtu` (every `fixed_mss` = `site_mtu − 40`, the `border` NAD/bridge MTU) | `pod − 60` = 1280 / 1320 | the tunnel servers' WireGuard (`wg-firezone`, `wg-hub-ros` run in pods): 60 |

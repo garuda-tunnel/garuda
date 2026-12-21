@@ -75,6 +75,7 @@ variables {
     hub_mesh_address = "10.200.0.10"
     subnet           = "10.200.0.0/24"
     key_dir          = "/tmp/mini-site-tests-mesh"
+    underlay_mtu     = 1460
   }
 
   gcp = {
@@ -216,6 +217,7 @@ run "edge_ingress_is_ssh_mesh_and_icmp_only" {
       subnet           = "10.200.0.0/24"
       wg_base_port     = 53000
       key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
     }
     edges = {
       pt = {

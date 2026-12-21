@@ -216,7 +216,7 @@ What that gives:
 | Routing | OSPF area 0, point-to-point, hello 1 s / dead 4 s, `mesh0` passive, MD5 key 1 on every link, no redistribution: only node /32s. Routes carry `src` = the node address (Geneve leaves from it). `mesh0` holds `unreachable <subnet>`, so a missing route fails locally. |
 | Host settings | The host step sets `net.ipv4.ip_forward = 1` (transit) and `net.ipv4.conf.all.rp_filter = 0`; the collection relaxes only its links. |
 | Keys | `wireguard_asymmetric_key` per node and a 16-character `random_password` for OSPF, in state; written `0600` under `host_mesh.key_dir` for the collection, which writes them only into the netplan file (`0600`) and `frr.conf` (`frr:frr 0640`). Rotate with `-replace`, as a planned mesh change under AR-0001: a node's links (its WireGuard key) or every adjacency (the one OSPF key) are down until every node is applied. |
-| MTU | `host_mesh.underlay_mtu` (default 1500, the internet path between the nodes) is the site's one MTU input; the unit uses `min(underlay_mtu, every edge cloud's NIC MTU)` (GCP 1460, YC 1500). `mesh0` and every link get that minus WireGuard's 60 (`mesh.mtu`: 1440, or 1400 with a GCP edge). The mesh role then checks, after configuring a node, that the underlay carries `mesh.mtu + 60` bytes with DF to every peer and fails naming the link (a peer that answers no ping only gets a warning). |
+| MTU | `host_mesh.underlay_mtu` (default 1500, the internet path between the nodes) is the site's one MTU input; it must not exceed any edge cloud's NIC MTU (GCP 1460, YC 1500): the plan fails instead of lowering it, since that changes every MTU of a running site (runbook §2). `mesh0` and every link get it minus WireGuard's 60 (`mesh.mtu`: 1440, or 1400 at 1460). The mesh role then checks, after configuring a node, that the underlay carries `mesh.mtu + 60` bytes with DF to every peer and fails naming the link (a peer that answers no ping only gets a warning). |
 | Underlay queue | The collection sets the underlay NIC's transmit queue to 10000 (now and at every boot, by a udev rule): WireGuard hands encrypted packets to the NIC in bursts that overflow the default 1000. |
 
 ### Ports
@@ -233,7 +233,8 @@ existing link. Example with the default `wg_base_port = 52000`:
 
 The UDP block `[wg_base_port, wg_base_port + 255]` is the perimeter contract
 (output `mesh.wg_port_block`). The plan refuses a block containing Firezone's
-51620 here and, in `garuda/`, one containing `hub_ros.listen_port`. Every
+51620 or the overlay ports 6081/8472 (the node firewall accepts those only
+from trusted node CIDRs) here and, in `garuda/`, one containing `hub_ros.listen_port`. Every
 cloud edge opens its own ports (below); the site's upstream filter in front
 of the Proxmox hub must pass UDP `wg_base_port + last octet` of every edge to
 the hub.
@@ -244,8 +245,8 @@ the hub.
   join the API there), `subnet`, and `key_dir`, a stable **absolute
   controller directory** for the key files (outside the terragrunt cache, so a
   fresh cache does not recreate them). `interface` (`mesh0`), `underlay_mtu`
-  (`1500`, 1460 to 1500; set it when the path between the nodes is smaller than
-  the unit computes from the edge clouds' NIC MTUs) and `wg_base_port`
+  (`1500`, 1460 to 1500, at most every edge cloud's NIC MTU: 1460 with a GCP
+  edge) and `wg_base_port`
   (`52000`) have defaults.
 - `edges[*].mesh_address` (required): the node's address on the mesh — also its
   k3s node IP and name (the edge slug). Addresses are explicit inputs, never

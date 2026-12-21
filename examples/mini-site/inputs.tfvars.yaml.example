@@ -101,7 +101,7 @@ host_mesh:
   hub_mesh_address: 10.200.0.10
   subnet: 10.200.0.0/24
   interface: mesh0      # default
-  underlay_mtu: 1500    # default; the site's one MTU input, a GCP edge lowers it to 1460
+  underlay_mtu: 1460    # the site's one MTU input (default 1500); at most every edge cloud's NIC MTU (GCP 1460)
   wg_base_port: 52000   # default; UDP block 52000-52255
   key_dir: /home/operator/.garuda-stand/mesh
 

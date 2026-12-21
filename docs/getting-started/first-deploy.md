@@ -35,8 +35,8 @@ Replace every placeholder value. In `infra/`:
   controller directory the mesh keys are written to from state; the keys live
   in the state, so encrypt it). The site's one MTU input,
   `underlay_mtu` (default 1500, what the internet path between the nodes
-  carries), is optional: a GCP edge lowers it to its NIC MTU (1460) on its own,
-  and every other MTU (mesh, pods, clients' tunnel) is derived from it.
+  carries), must not exceed any edge cloud's NIC MTU: set 1460 with a GCP edge
+  (the plan fails otherwise), and every other MTU (mesh, pods, clients' tunnel) is derived from it.
 - `edges` — one entry per edge with `mesh_address` (inside `host_mesh.subnet`,
   unique) and its cloud's sizing: `machine_type`/`region`/`zone` for GCP, or
   `cloud = "yc"` with a `yc = { zone, subnet_id, cores, memory_gb }` object.

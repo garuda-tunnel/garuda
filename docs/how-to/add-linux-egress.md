@@ -45,8 +45,8 @@ edges = {
   explicit inputs so that adding or removing an edge never shifts another
   node's address.
 - The key is the node's **k3s node name** and matches `^[a-z][a-z0-9]{0,11}$`
-  (the node's host mesh link is `wg-<key>`, at most 15 characters). `hub` and
-  `client` are reserved.
+  (the node's host mesh link is `wg-<key>`, at most 15 characters). `hub`,
+  `client` and `ospf` are reserved.
 - `cloud = "yc"` builds the edge on Yandex Cloud instead of GCP and needs the
   `yc` object (`zone`, `subnet_id`, `cores`, `memory_gb`); GCP edges need
   `machine_type`, `region` and `zone`.
@@ -67,6 +67,11 @@ distinct from every other OSPF router-id of the mesh (edges, `border_router`,
 egress role `de`.
 
 ## Step 2: Apply infra
+
+If the new edge's cloud NIC MTU (GCP 1460, YC 1500) is below
+`host_mesh.underlay_mtu`, the plan fails: lowering it changes every MTU of the
+site, so do that first as its own maintenance
+([MTU runbook §2](../operations/operator-runbook-mtu-mss-clamping.md)).
 
 The `infra/` unit's `for_each` over `edges` provisions the VM (GCP or YC), joins
 it to the mesh and installs k3s on it as an agent of the hub's cluster:

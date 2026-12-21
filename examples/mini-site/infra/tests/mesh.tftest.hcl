@@ -94,6 +94,7 @@ variables {
     hub_mesh_address = "10.200.0.10"
     subnet           = "10.200.0.0/24"
     key_dir          = "/tmp/mini-site-tests-mesh"
+    underlay_mtu     = 1460
   }
 
   gcp = {
@@ -370,6 +371,7 @@ run "base_port_moves_the_block" {
       subnet           = "10.200.0.0/24"
       wg_base_port     = 53000
       key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
     }
   }
 
@@ -420,6 +422,7 @@ run "rejects_base_port_past_the_range" {
       subnet           = "10.200.0.0/24"
       wg_base_port     = 65400
       key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
     }
   }
 
@@ -435,10 +438,78 @@ run "rejects_block_containing_firezone" {
       subnet           = "10.200.0.0/24"
       wg_base_port     = 51609
       key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
     }
   }
 
   expect_failures = [var.host_mesh]
+}
+
+run "rejects_block_containing_geneve" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      wg_base_port     = 6071
+      key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
+    }
+  }
+
+  expect_failures = [var.host_mesh]
+}
+
+run "rejects_block_containing_vxlan" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      wg_base_port     = 8472
+      key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
+    }
+  }
+
+  expect_failures = [var.host_mesh]
+}
+
+# A GCP edge on a site left at the default underlay_mtu 1500 (e.g. the first
+# GCP edge of a YC-only site) must fail the plan, not lower every MTU.
+run "rejects_underlay_above_an_edge_nic" {
+  command = plan
+
+  variables {
+    host_mesh = {
+      hub_mesh_address = "10.200.0.10"
+      subnet           = "10.200.0.0/24"
+      key_dir          = "/tmp/mini-site-tests-mesh"
+    }
+  }
+
+  expect_failures = [var.edges]
+}
+
+run "rejects_edge_named_ospf" {
+  command = plan
+
+  variables {
+    edges = {
+      ospf = {
+        machine_type = "e2-small"
+        boot_disk_gb = 20
+        region       = "us-central1"
+        zone         = "us-central1-a"
+        fqdn_prefix  = "ospf"
+        mesh_address = "10.200.0.11"
+      }
+    }
+  }
+
+  expect_failures = [var.edges]
 }
 
 run "rejects_relative_key_dir" {
@@ -449,6 +520,7 @@ run "rejects_relative_key_dir" {
       hub_mesh_address = "10.200.0.10"
       subnet           = "10.200.0.0/24"
       key_dir          = "keys"
+      underlay_mtu     = 1460
     }
   }
 
@@ -463,6 +535,7 @@ run "rejects_duplicate_last_octet" {
       hub_mesh_address = "10.200.0.10"
       subnet           = "10.200.0.0/16"
       key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
     }
     edges = {
       pt = {
@@ -581,7 +654,7 @@ run "mesh_contract" {
 
   assert {
     condition     = output.mesh.interface == "mesh0" && output.mesh.mtu == 1400 && output.mesh.wg_port_block == [52000, 52255] && output.mesh.subnet == "10.200.0.0/24"
-    error_message = "mesh defaults must be the stand's: mesh0, 1400 (GCP's 1460 - 60), the block [52000, 52255], and the configured subnet"
+    error_message = "mesh defaults must be the stand's: mesh0, 1400 (underlay_mtu 1460 - 60), the block [52000, 52255], and the configured subnet"
   }
 
   assert {
@@ -595,9 +668,8 @@ run "mesh_contract" {
   }
 }
 
-# Validates: without a GCP edge the mesh MTU follows host_mesh.underlay_mtu
-#   (no NIC of the site is smaller), minus WireGuard's 60 bytes.
-# Code: mesh.tf::local.underlay_mtu, local.mesh.mtu.
+# Validates: the mesh MTU is host_mesh.underlay_mtu minus WireGuard's 60 bytes.
+# Code: mesh.tf::local.mesh.mtu.
 # Assertion: a YC-only site with underlay_mtu 1480 gets mesh.mtu 1420.
 # Method: Plan with one yc edge and a lowered underlay_mtu.
 run "mesh_mtu_follows_the_underlay" {
@@ -627,7 +699,7 @@ run "mesh_mtu_follows_the_underlay" {
 
   assert {
     condition     = output.mesh.mtu == 1420
-    error_message = "a site without GCP edges must get mesh.mtu = underlay_mtu - 60 (1420), got ${output.mesh.mtu}"
+    error_message = "mesh.mtu must be underlay_mtu - 60 (1420), got ${output.mesh.mtu}"
   }
 }
 
@@ -765,6 +837,7 @@ run "hub_mesh_address_inside_subnet" {
       hub_mesh_address = "10.201.0.10"
       subnet           = "10.200.0.0/24"
       key_dir          = "/tmp/mini-site-tests-mesh"
+      underlay_mtu     = 1460
     }
   }
 

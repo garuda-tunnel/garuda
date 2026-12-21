@@ -342,6 +342,16 @@ variable "edges" {
     error_message = "The edge slugs \"hub\" and \"client\" are reserved by the Proxmox hub/client: k3s.tf merges them after the edges map, so these keys would silently replace the Proxmox entries. Use different slugs."
   }
 
+  validation {
+    condition     = !contains(keys(var.edges), "ospf")
+    error_message = "The edge slug \"ospf\" is reserved: a node's WireGuard key is written to <key_dir>/<slug>.key, which would be the shared OSPF key file <key_dir>/ospf.key (mesh.tf). Use a different slug."
+  }
+
+  validation {
+    condition     = alltrue([for e in var.edges : var.host_mesh.underlay_mtu <= lookup(local.underlay_nic_mtu, e.cloud, var.host_mesh.underlay_mtu)])
+    error_message = "host_mesh.underlay_mtu (${var.host_mesh.underlay_mtu}) exceeds the NIC MTU of an edge cloud (GCP 1460, YC 1500). Set it to that NIC MTU on purpose: a lower value changes every MTU of the running site, so apply it in a maintenance window (docs/operations/operator-runbook-mtu-mss-clamping.md)."
+  }
+
   # Same rule as garuda's edges map: the key is the node's k3s name.
   validation {
     condition     = alltrue([for key in keys(var.edges) : can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", key))])
@@ -400,8 +410,11 @@ variable "host_mesh" {
     (0600) from state, for the collection to read.
 
     underlay_mtu is the site's one MTU input: what the internet path between
-    the nodes carries (1500 by default). The smaller NIC MTU of an edge cloud
-    (GCP 1460) lowers it on its own; every other MTU is derived from it
+    the nodes carries (1500 by default). It must not exceed the NIC MTU of
+    any edge cloud (GCP 1460): the plan fails instead of lowering it, because
+    a lower value changes every MTU of the site (a maintenance window, see
+    docs/operations/operator-runbook-mtu-mss-clamping.md). Every other MTU is
+    derived from it
     (output mesh.mtu here, the pod MTU and mtu_policy.site_mtu in
     mini-site/garuda).
   EOT
@@ -433,10 +446,12 @@ variable "host_mesh" {
   }
 
   # Firezone's WireGuard listens on the hub at 51620 (mini-site/garuda passes it
-  # explicitly and re-checks): refused here before anything is applied.
+  # explicitly and re-checks); the k3s-bootstrap managed firewall accepts the
+  # overlay ports 6081 (Geneve) and 8472 (VXLAN) only from node-trusted CIDRs,
+  # never from the peers' public addresses the mesh links arrive from.
   validation {
-    condition     = 51620 < var.host_mesh.wg_base_port || 51620 > var.host_mesh.wg_base_port + 255
-    error_message = "host_mesh.wg_base_port: the block [wg_base_port, wg_base_port + 255] must not contain 51620, Firezone's WireGuard port on the hub."
+    condition     = alltrue([for port in [51620, 6081, 8472] : port < var.host_mesh.wg_base_port || port > var.host_mesh.wg_base_port + 255])
+    error_message = "host_mesh.wg_base_port: the block [wg_base_port, wg_base_port + 255] must not contain 51620 (Firezone's WireGuard on the hub), 6081 or 8472 (overlay ports the node firewall accepts from trusted node CIDRs only)."
   }
 
   validation {

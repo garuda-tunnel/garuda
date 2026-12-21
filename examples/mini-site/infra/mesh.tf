@@ -16,8 +16,9 @@ locals {
 
   # shortcut: the default VPC MTUs (GCP 1460, YC 1500), not read from the
   # network; a custom VPC with a smaller MTU sets host_mesh.underlay_mtu.
+  # Only checked against host_mesh.underlay_mtu (variables.tf), never applied:
+  # an edge must not change every MTU of a running site on its own.
   underlay_nic_mtu = { gcp = 1460, yc = 1500 }
-  underlay_mtu     = min(var.host_mesh.underlay_mtu, [for e in var.edges : local.underlay_nic_mtu[e.cloud]]...)
 
   # Every mesh node: its mesh address (the k3s node IP), the public address it
   # is reached on and the NIC that address lives on. Mesh addresses are inputs
@@ -67,7 +68,7 @@ locals {
   # mtu: the underlay minus WireGuard over IPv4 (IP 20 + UDP 8 + WireGuard 32).
   mesh = {
     interface     = var.host_mesh.interface
-    mtu           = local.underlay_mtu - 60
+    mtu           = var.host_mesh.underlay_mtu - 60
     wg_port_block = [var.host_mesh.wg_base_port, var.host_mesh.wg_base_port + 255]
     subnet        = var.host_mesh.subnet
     hub_ip        = var.host_mesh.hub_mesh_address

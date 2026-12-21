@@ -64,6 +64,7 @@ variables {
     hub_mesh_address = "10.200.0.10"
     subnet           = "10.200.0.0/24"
     key_dir          = "/tmp/mini-site-tests-mesh"
+    underlay_mtu     = 1460
   }
 
   gcp = {

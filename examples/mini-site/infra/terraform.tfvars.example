@@ -53,11 +53,12 @@ api_trusted_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
 # server, edges = agents). Mesh addresses are explicit: one per node inside
 # subnet, never derived, so adding or removing an edge never shifts another
 # node's address. interface (mesh0), underlay_mtu (1500) and wg_base_port (52000) have
-# defaults. key_dir is a stable absolute controller directory the mesh keys
+# defaults; a GCP edge needs underlay_mtu 1460 set explicitly. key_dir is a stable absolute controller directory the mesh keys
 # are written to (0600) from state, outside VCS and the terragrunt cache.
 host_mesh = {
   hub_mesh_address = "10.200.0.10"
   subnet           = "10.200.0.0/24"
+  underlay_mtu     = 1460 # at most every edge cloud's NIC MTU (GCP 1460)
   key_dir          = "/home/operator/.garuda-stand/mesh"
 }
 

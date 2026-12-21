@@ -255,8 +255,7 @@ forwarded into a pod whose tunnel egress is narrower, and the pod's frag-needed 
 pod's default route and is dropped by the host as a martian, so UDP PMTUD black-holes; at the tunnel
 MTU the host itself answers with frag-needed.
 
-To change it, change `host_mesh.underlay_mtu` in `infra/` (only if the path between the
-nodes is smaller than the unit computes), apply `infra/` then `garuda/` (the runbook's
+To change it, change `host_mesh.underlay_mtu` in `infra/` (in a maintenance window), apply `infra/` then `garuda/` (the runbook's
 "Changing the site MTU"). The wireguard, border-router and ipt-server pods roll
 because their pod templates carry the derived values (env, ConfigMap checksum); a NAD MTU reaches only
 new sandboxes, so the `garuda_guest` of every `border`-attached workload also takes `mtu_policy` as a
