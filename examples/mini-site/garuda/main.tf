@@ -333,9 +333,9 @@ module "firezone_db" {
 
 module "firezone_kube" {
   # renovate: datasource=gitlab-tags depName=garuda/firezone
-  source = "git::${var.sources_prefix}/firezone.git//kube?ref=v6.0.0"
+  source = "git::${var.sources_prefix}/firezone.git//kube?ref=v6.0.2"
   # renovate: datasource=docker depName=charts/firezone
-  chart_version = "6.0.0"
+  chart_version = "6.0.2"
   oci_prefix    = var.oci_prefix
 
   providers = {

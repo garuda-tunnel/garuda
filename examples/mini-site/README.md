@@ -241,7 +241,7 @@ an explicit `effective_mtu` + `fixed_mss`.
 | `wg-hub-ros` pod (RouterOS tunnel) | tunnel interface MTU `effective_mtu`; inbound TCP MSS clamp `fixed_mss` (the route-PMTU clamp on the outbound side is always on) |
 | RouterOS tunnel `wg-hub-ros` | interface MTU `effective_mtu`; MSS by `clamp-to-pmtu` (`fixed_mss` is not applied) |
 | ipt-server, border-router (hub and per edge) | TCP MSS clamp `fixed_mss` |
-| Firezone | `wg-firezone` and client-config MTU `effective_mtu`; TCP MSS clamp `fixed_mss` |
+| Firezone (>= 6.0.2) | `wg-firezone` and default client-config MTU `effective_mtu`; unprivileged users always get the site defaults, an admin's device MTU above `effective_mtu` is refused by the database and existing ones are normalized on deploy; TCP MSS clamp `fixed_mss` |
 | `border` NAD (since #216) | bridge and pod veth MTU `effective_mtu`, through the `garuda_k8s` module's `mtu_policy` |
 
 The hub↔edge paths carry no WireGuard tunnel any more (the host mesh is the

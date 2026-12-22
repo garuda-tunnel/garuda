@@ -62,6 +62,10 @@ Both sides of the `wg-hub-ros` tunnel (the pod and the
 RouterOS interface) use the site `effective_mtu` (= `site_mtu`). The `border`
 NAD bridge MTU is `effective_mtu` too (since #216). `wg-firezone` and the
 client configs Firezone generates use `effective_mtu` too (firezone >= 6.0.0).
+Since firezone 6.0.2 that holds for every device: unprivileged users always get the
+site defaults (MTU, DNS, endpoint, AllowedIPs, keepalive), an admin's explicit device
+MTU above `effective_mtu` (or an empty one) is refused by the database (SQLSTATE
+23514), and existing devices with such an MTU are set to `effective_mtu` on deploy.
 
 **Fixed MSS = `site_mtu - 40`** (1240 at 1280, ≥ QUIC's RFC 9000 1200-byte
 floor), Firezone included.
