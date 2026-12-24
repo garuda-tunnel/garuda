@@ -137,6 +137,13 @@ flannel + the bridge backbone. Requires install_cni = true: the module's own
 Multus is what gets the Kube-OVN CNI paths.
 Trap: an installed node cannot be switched between modes in place (the OVN DB
 remembers node IPs); rebuild the cluster (spec N1).
+ssl = true enables TLS with client-certificate authentication on the OVN NB/SB
+databases. With the chart default the hub listens in plaintext on TCP 6641/6642
+(standalone NB/SB with a single master; 6643/6644 exist only with Raft) and
+anyone who can reach that address can rewrite the pod network. Limit: one
+shared key is mounted on every node and Kube-OVN's Go clients do not verify
+the server certificate, so it keeps out hosts and pods without the key, not a
+compromised node. See the module README.
 EOT
   type = object({
     master_node    = string # k3s node name of the hub, e.g. "hub"
@@ -146,6 +153,7 @@ EOT
     pod_cidr       = optional(string, "10.42.0.0/16")
     pod_gateway    = optional(string, "10.42.0.1")
     svc_cidr       = optional(string, "10.43.0.0/16")
+    ssl            = optional(bool, false) # networking.ENABLE_SSL of the kube-ovn chart
   })
   default = null
 

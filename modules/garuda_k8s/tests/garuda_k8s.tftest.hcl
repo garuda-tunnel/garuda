@@ -936,3 +936,59 @@ run "garuda_default_values_carry_no_kube_ovn_keys" {
     error_message = "without kube_ovn the garuda chart values must not mention backboneMode, nodePinning or backboneGateway (chart defaults: bridge mode, no pinning)."
   }
 }
+
+# Kube-OVN's chart default leaves the OVN NB/SB databases in plaintext on the
+# hub's node IP (TCP 6641/6642): anyone who can reach it can rewrite the pod
+# network. kube_ovn.ssl opts into networking.ENABLE_SSL (TLS, and the client
+# certificate check on the database). False and unset add no key, so the
+# default values stay byte-identical to the pre-ssl render.
+run "kube_ovn_ssl_enables_chart_tls" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+      mtu            = 1340
+      ssl            = true
+    }
+  }
+
+  # Object equality is type-strict: a string "true" fails this too.
+  assert {
+    condition     = yamldecode(helm_release.kube_ovn[0].values[0]).networking == { IFACE = "mesh0", ENABLE_SSL = true }
+    error_message = "kube_ovn.ssl = true must set the boolean networking.ENABLE_SSL=true next to networking.IFACE."
+  }
+}
+
+run "kube_ovn_ssl_default_leaves_chart_values_unchanged" {
+  command = plan
+
+  variables {
+    kube_ovn = {
+      master_node    = "hub"
+      master_node_ip = "10.200.0.10"
+      iface          = "mesh0"
+      mtu            = 1340
+      ssl            = false
+    }
+  }
+
+  # The exact pre-ssl values string carries no ENABLE_SSL key at all.
+  assert {
+    condition = helm_release.kube_ovn[0].values[0] == yamlencode({
+      MASTER_NODES       = "10.200.0.10"
+      MASTER_NODES_LABEL = "kube-ovn/role=master"
+      networking = {
+        IFACE = "mesh0"
+      }
+      ipv4 = {
+        POD_CIDR    = "10.42.0.0/16"
+        POD_GATEWAY = "10.42.0.1"
+        SVC_CIDR    = "10.43.0.0/16"
+      }
+    })
+    error_message = "kube_ovn.ssl = false must not pass networking.ENABLE_SSL and must render the same values string as before the ssl field existed."
+  }
+}

@@ -225,14 +225,16 @@ resource "helm_release" "kube_ovn" {
     yamlencode({
       MASTER_NODES       = var.kube_ovn.master_node_ip
       MASTER_NODES_LABEL = "${local.kube_ovn_master_label.key}=${local.kube_ovn_master_label.value}"
-      networking = {
-        IFACE = var.kube_ovn.iface
-      }
       ipv4 = {
         POD_CIDR    = var.kube_ovn.pod_cidr
         POD_GATEWAY = var.kube_ovn.pod_gateway
         SVC_CIDR    = var.kube_ovn.svc_cidr
       }
+      # False or unset adds no key: the default render stays byte-identical.
+      networking = merge(
+        { IFACE = var.kube_ovn.iface },
+        var.kube_ovn.ssl ? { ENABLE_SSL = true } : {},
+      )
     })
   ]
 

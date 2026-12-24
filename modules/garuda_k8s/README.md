@@ -18,7 +18,7 @@ chart at `${path.module}/charts/garuda`.
 | `border_subnet`   | (required)  | CIDR for the `border` NAD's host-local IPAM, e.g. `10.251.0.0/24`. Same no-overlap rule as `backbone_subnet`. |
 | `mtu_policy`      | `{ site_mtu = 1330 }` | Site MTU/MSS policy object, same type/validation as the component modules; `effective_mtu` becomes the `border` NAD's bridge `mtu`. A NAD MTU reaches only new sandboxes: pass the same `mtu_policy` to the `garuda_guest` of every `border`-attached workload (hash-only input), so a change rolls those pods; the host bridge MTU then follows its smallest port by itself. |
 | `install_cni`     | `true`      | When `true`, install Multus from vendored manifests. Set `false` when CNI is pre-installed. |
-| `kube_ovn`        | `null`      | Opt-in Kube-OVN primary CNI for the one-cluster (host mesh) topology, see [Kube-OVN mode](#kube-ovn-mode). `{ master_node, master_node_ip, iface, mtu, pod_cidr = "10.42.0.0/16", pod_gateway = "10.42.0.1", svc_cidr = "10.43.0.0/16" }` (`master_node_ip` and `pod_gateway` IPv4; `pod_gateway` inside `pod_cidr`; `pod_cidr` and `svc_cidr` disjoint; `backbone_subnet` and `border_subnet` each outside both; `mtu` a whole number ≥ 1280). Requires `install_cni = true`. |
+| `kube_ovn`        | `null`      | Opt-in Kube-OVN primary CNI for the one-cluster (host mesh) topology, see [Kube-OVN mode](#kube-ovn-mode). `{ master_node, master_node_ip, iface, mtu, pod_cidr = "10.42.0.0/16", pod_gateway = "10.42.0.1", svc_cidr = "10.43.0.0/16", ssl = false }` (`master_node_ip` and `pod_gateway` IPv4; `pod_gateway` inside `pod_cidr`; `pod_cidr` and `svc_cidr` disjoint; `backbone_subnet` and `border_subnet` each outside both; `mtu` a whole number ≥ 1280; `ssl` enables TLS on the OVN databases, see [TLS on the OVN databases](#tls-on-the-ovn-databases)). Requires `install_cni = true`. |
 
 ## Outputs
 
@@ -210,6 +210,79 @@ It is not a defect of the policies: only a restart of the API server (k3s on
 the hub) cleared it. Deploy chart changes as an upgrade (the chart is local,
 so Helm sees a change only through `Chart.yaml` `version`; the stand
 procedure is in `examples/local-stand/README.md`).
+
+### TLS on the OVN databases
+
+`kube_ovn.ssl = true` sets the chart value `networking.ENABLE_SSL`. With the
+chart default (`false`) `ovn-central` runs `hostNetwork` on the hub and the
+OVN NB/SB databases listen in plaintext on the hub's node IP (TCP 6641/6642 —
+standalone NB/SB with a single master; 6643/6644 exist only with Raft): anyone
+who can reach that address can rewrite the pod network.
+
+Everything below is per upstream source, chart v1.17.4; no live apply was run.
+
+- The chart renders the Secret `kube-ovn-tls` (`cacert`, `cert`, `key`: one
+  CA and one leaf certificate with the CN `ovn`, both valid 10 years). On
+  install the material is generated once; on every upgrade the template
+  looks the Secret up and reuses exactly what is there
+  (`templates/ovn-tls-secret.yaml`). The workloads already mount the Secret
+  as `optional: true` in the default render, so enabling it is a plain
+  values change.
+- Mounted by every component that connects to NB/SB over the network:
+  `ovn-central`, `kube-ovn-controller`, `ovs-ovn` (ovn-controller),
+  `kube-ovn-monitor` and `kube-ovn-pinger`. `kube-ovn-cni` does not mount it
+  and does not need to: its daemon talks to the local OVS socket
+  (`start-cniserver.sh`), not to the databases.
+- The databases then require a client certificate signed by that CA
+  (client-certificate authentication), not just encryption: `start-db.sh`
+  starts `ovsdb-server` with `--ca-cert=<cacert>`, and OVS's SSL context
+  then verifies the peer and fails the handshake when no certificate is
+  presented (`lib/stream-ssl.c`,
+  `SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT`; only `--ca-cert=none`
+  would turn that off, which nothing here passes). A plaintext client on
+  6641/6642 is therefore refused.
+- Limit: `ovn-controller` checks the database's certificate against the CA
+  (`ovn-northd` uses the local unix socket in this standalone setup), but
+  Kube-OVN's Go OVSDB clients do not
+  (`pkg/ovsdb/client/client.go`, `InsecureSkipVerify: true`), and one shared
+  key is mounted on every node (`ovs-ovn`, `kube-ovn-pinger`). It keeps out
+  hosts and pods that do not have the key; it does not protect against a
+  compromised node, or against anyone who can read the `kube-ovn-tls` Secret.
+
+Enabling it on a running cluster restarts all six `ENABLE_SSL` consumers —
+`ovn-central`, `kube-ovn-controller`, `kube-ovn-monitor`, `kube-ovn-pinger`,
+and on every node the `ovs-ovn` and `kube-ovn-cni` DaemonSets — in the same
+Helm upgrade, concurrently. `ovn-central`'s `maxUnavailable: 1` takes the
+databases down once. `ovs-ovn` (ovn-controller) keeps its installed flows
+until it reconnects to SB; `kube-ovn-cni` has no SB session and simply
+restarts. Expect a brief control-plane pause while the existing data plane
+keeps forwarding. Plan it like a CNI upgrade, not a free toggle.
+
+Renewal: `kube-ovn-controller` runs a TLS manager that renews the shared
+CA + certificate in the Secret at half-life (it checks every 8760h and at
+~5 years generates a new CA and leaf, `pkg/controller/kube_ovn_tls.go`).
+The new files are picked up without a rollout: `ovs-ovn` and `ovn-central`
+run `kube-ovn-tls-reload.sh`, which reloads ovsdb-server (`set-ssl` +
+reconnect) and restarts ovn-controller/northd on a hash change (standalone,
+`ovn-ctl restart_northd` also briefly restarts the NB/SB ovsdb-server), and the Go
+clients (controller, monitor, pinger) load the pair from the mount on every
+connection (`pkg/ovsdb/client/client.go`, `GetClientCertificate`).
+Terraform state is unaffected: the helm provider does not track the
+Secret's data, and on the next upgrade the chart's `lookup` finds the
+renewed material and keeps it.
+
+Re-apply safety: `lookup` returns the live Secret only while the cluster is
+reachable. An apply always renders against it (the helm provider upgrades
+with a live client, `DryRun = false`), so the existing material is found and
+reused, and nothing about the Secret reaches Terraform state — with the
+provider's `manifest` experiment off (the default, and this repo does not
+enable it) `tofu plan` never renders the chart at all, so there is no
+perpetual diff from the regenerated material. Do not turn that experiment on
+together with `ssl = true`: a plan's dry-run has no `lookup`, so it renders
+fresh key material every time and the diff never clears. `helm template`
+offline has no cluster either: it renders freshly generated material. Never
+"preview" the Secret by rendering the chart offline and applying the output:
+that material is a different CA and would lock every component out.
 
 ## Reloader (secret-triggered rollouts)
 
